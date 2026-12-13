@@ -1,4 +1,5 @@
 import asyncio
+import math
 import weakref
 from types import SimpleNamespace
 
@@ -263,12 +264,12 @@ def test_only_the_unique_target_value_is_read_after_traversing_the_window(observ
     assert len(reads) <= 220
 
 
+@pytest.mark.parametrize("start", [128.0, math.nextafter(128.0, 0.0)])
 def test_expired_observation_stops_inside_the_traversal_and_preserves_focus_checks(
-    observed, monkeypatch
+    observed, monkeypatch, start
 ):
     harness, check = observed
     result = dispatch(harness)
-    start = verification.time.monotonic()
     clock = [start]
     monkeypatch.setattr(verification, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     after_deadline = []
@@ -290,7 +291,8 @@ def test_expired_observation_stops_inside_the_traversal_and_preserves_focus_chec
     monkeypatch.setattr(ax, "AXUIElementSetMessagingTimeout", timeout)
     asyncio.run(check.finish(result))
     assert result["error_code"] == "verification_timeout" and result["may_have_modified"]
-    assert timeouts and all(0 < value <= check.timeout for value in timeouts)
+    # Subtracting the start from the rounded deadline can lose one clock tick.
+    assert timeouts == [pytest.approx(check.timeout, rel=0, abs=math.ulp(start))]
     assert after_deadline == [("app9", "AXFocusedWindow")] * 2
     assert len(harness.calls) == 1
 
