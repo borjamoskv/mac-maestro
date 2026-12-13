@@ -56,13 +56,16 @@ Use `get_ui_snapshot` first. Choose one button and a readable control in the sam
 }
 ```
 
-The same `verify` object works with `click_visual_target`. It accepts a target identified by role, title or description, two different string values and an optional deadline of 1–10,000 ms. The default is 2,000 ms. The server compares values exactly, checks focus and polls at 50 ms intervals. One in-flight native read can outlast the deadline. The response includes the read count and elapsed times.
+The same `verify` object works with `click_visual_target`. Identify a visible label by role, title or description and supply two different string values. A static label can report the result even if it cannot receive input. Mac Maestro checks that the button is still in the original window after reading the starting value. For a visual AX press, the same control must still be under the selected point.
+
+The optional deadline of 1–10,000 ms starts after dispatch and defaults to 2,000 ms. The server checks focus, searches for a unique match and reads only that match's value during each observation. It compares values exactly and waits up to 50 ms between attempts. A native call already in progress and the final focus check can outlast the deadline. The response includes the read count and elapsed times.
 
 | Result | What to do |
 | --- | --- |
 | `verified` | The requested value transition or text read-back was observed. Confirm any further effects separately. |
 | `unverified` | A click without a condition only confirms dispatch. Inspect the result. |
 | `precondition_failed` | The initial value differed. The server did not click. |
+| `element_stale` before dispatch | Inspect the window again. The selected control moved, changed or lost its action. |
 | `verification_timeout` or `verification_unavailable` | The click may have taken effect. Read the actual state before deciding what to do next. |
 | `focus_changed` or `target_process_changed` | Stop the sequence and inspect the new context. |
 | `action_in_progress` or `self_test_in_progress` | Another operation owns the mutation guard. Reads and diagnostics remain available. |

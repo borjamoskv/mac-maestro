@@ -1,0 +1,163 @@
+{
+  "source_sha256": {
+    "baseline": "bd498e16c210c8f3a0aed08c224c70bcb5003c1df96eed8269effd0b011ff2c3",
+    "current": "5ac63191f5e521b0e5c16cc9afc8936ac0c89064e7c94225234f081ec127a34e"
+  },
+  "nodes": 101,
+  "verified_clicks": 42,
+  "cleanup": "passed",
+  "focus": "unchanged_at_checks",
+  "first_ms": {
+    "baseline_click": 558.19,
+    "baseline_observation": 111.25,
+    "current_click": 322.499,
+    "current_observation": 51.77
+  },
+  "warm_ms": {
+    "baseline_click": {
+      "p50": 417.234,
+      "p95": 581.43
+    },
+    "baseline_observation": {
+      "p50": 73.6,
+      "p95": 113.37
+    },
+    "current_click": {
+      "p50": 341.693,
+      "p95": 451.135
+    },
+    "current_observation": {
+      "p50": 47.31,
+      "p95": 97.24
+    }
+  },
+  "warm_samples": 20,
+  "samples_ms": [
+    {
+      "baseline_click": 558.19,
+      "baseline_observation": 111.25,
+      "current_click": 322.499,
+      "current_observation": 51.77
+    },
+    {
+      "current_click": 451.135,
+      "current_observation": 64.9,
+      "baseline_click": 503.091,
+      "baseline_observation": 106.97
+    },
+    {
+      "baseline_click": 449.309,
+      "baseline_observation": 113.37,
+      "current_click": 396.905,
+      "current_observation": 49.89
+    },
+    {
+      "current_click": 341.693,
+      "current_observation": 41.31,
+      "baseline_click": 413.235,
+      "baseline_observation": 69.48
+    },
+    {
+      "baseline_click": 380.942,
+      "baseline_observation": 65.16,
+      "current_click": 422.629,
+      "current_observation": 97.24
+    },
+    {
+      "current_click": 409.411,
+      "current_observation": 47.31,
+      "baseline_click": 435.928,
+      "baseline_observation": 66.98
+    },
+    {
+      "baseline_click": 372.95,
+      "baseline_observation": 78.74,
+      "current_click": 323.25,
+      "current_observation": 41.47
+    },
+    {
+      "current_click": 333.952,
+      "current_observation": 45.39,
+      "baseline_click": 549.756,
+      "baseline_observation": 174.21
+    },
+    {
+      "baseline_click": 436.78,
+      "baseline_observation": 77.47,
+      "current_click": 467.887,
+      "current_observation": 141.4
+    },
+    {
+      "current_click": 379.834,
+      "current_observation": 63.03,
+      "baseline_click": 581.43,
+      "baseline_observation": 109.34
+    },
+    {
+      "baseline_click": 424.801,
+      "baseline_observation": 99.75,
+      "current_click": 364.051,
+      "current_observation": 64.2
+    },
+    {
+      "current_click": 360.71,
+      "current_observation": 63.01,
+      "baseline_click": 689.77,
+      "baseline_observation": 88.33
+    },
+    {
+      "baseline_click": 444.636,
+      "baseline_observation": 64.6,
+      "current_click": 307.643,
+      "current_observation": 42.58
+    },
+    {
+      "current_click": 344.29,
+      "current_observation": 47.31,
+      "baseline_click": 419.1,
+      "baseline_observation": 102.85
+    },
+    {
+      "baseline_click": 365.373,
+      "baseline_observation": 59.13,
+      "current_click": 342.256,
+      "current_observation": 45.74
+    },
+    {
+      "current_click": 333.846,
+      "current_observation": 44.43,
+      "baseline_click": 394.587,
+      "baseline_observation": 69.03
+    },
+    {
+      "baseline_click": 375.566,
+      "baseline_observation": 62.81,
+      "current_click": 301.004,
+      "current_observation": 44.1
+    },
+    {
+      "current_click": 337.117,
+      "current_observation": 55.7,
+      "baseline_click": 417.234,
+      "baseline_observation": 92.44
+    },
+    {
+      "baseline_click": 365.201,
+      "baseline_observation": 73.6,
+      "current_click": 318.648,
+      "current_observation": 46.76
+    },
+    {
+      "current_click": 338.765,
+      "current_observation": 50.01,
+      "baseline_click": 372.216,
+      "baseline_observation": 63.07
+    },
+    {
+      "baseline_click": 363.263,
+      "baseline_observation": 61.1,
+      "current_click": 290.199,
+      "current_observation": 42.87
+    }
+  ]
+}

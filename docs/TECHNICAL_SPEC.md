@@ -14,13 +14,21 @@ Mac Maestro exposes a Python API and a stdio server. The server uses a process-l
 
 A role alone can match a unique control. Add a title or description to identify the intended control precisely. The default safety policy recognizes a small set of explicit destructive labels. Callers remain responsible for deciding whether the operation is appropriate.
 
+The stdio server checks its 14 input schemas at startup and reuses a validator per tool. Discovery returns independent copies of these definitions. Each call still validates its own arguments.
+
+For read-only AX waits, `workflow.wait_for(ElementSelector(role="AXStaticText", description="Fixture count", enabled=None))` accepts a visible label even when AXEnabled is missing. The default `enabled=True` selects enabled controls. `enabled=False` selects controls the snapshot reports as disabled, including those with no AXEnabled attribute. Neither option allows an action to press a hidden or disabled control.
+
+Backends with weighted matching rank candidates once per action. If the score falls below the configured threshold, `fallback_exact` requires one visible, enabled match for every selector field across a complete snapshot. Matching a button's role alone cannot override a conflicting title.
+
 ## Click verification
 
 The optional `verify` object accepts a nonempty `target` containing any combination of `role`, `title` and `description`. Both `from_value` and `to_value` are required, distinct strings. `timeout_ms` is an integer from 1 to 10,000, defaulting to 2,000.
 
-The backend reads a unique visible AX value inside the actual dispatch window. A static text label can be readable without being enabled for input. A separate observer preserves the action's element cache. Each observation checks the process, window, focus, selector uniqueness and AX element identity. The two values are compared verbatim. Missing or ambiguous initial controls block the action. The precondition is checked before a visual snapshot is consumed.
+Each observation traverses the actual dispatch window without changing the action's element cache. It uses the same depth and child limits as a snapshot and rejects incomplete or ambiguous searches. It reads the requested selector fields, children and candidate visibility. Only the unique match needs an AXValue read. The initial semantic action still uses a full snapshot to select the button.
 
-The post-dispatch deadline starts after the backend returns. The server reads immediately and waits up to 50 ms between later observations. Each synchronous AX operation must return before cancellation or a deadline can take effect. Verification never upgrades a failed or uncertain dispatch. A successful transition establishes an observed UI change. It cannot prove who caused that change or whether a remote service accepted it.
+The backend checks the process, window, focus, selector and AX element identity around each value read. If AXWindow was available on the label, losing that association invalidates the observation. Values are compared verbatim. Before a verified AX press the backend rechecks the control's window, usability and advertised action. A visual press also repeats the hit test and compares the control and its labels before consuming the snapshot. A failed precondition blocks dispatch.
+
+The post-dispatch deadline starts after the backend returns. The server reads immediately and waits up to 50 ms between later observations. Each target attribute read uses the smaller of the remaining budget and the configured AX messaging timeout. Expiry stops the traversal. An in-flight native call and the final focus check can still finish later. A late value cannot verify the click. Verification never upgrades a failed or uncertain dispatch. A successful transition establishes an observed UI change. It cannot prove who caused that change or whether a remote service accepted it.
 
 The response adds `verification.reads` including the initial check, `duration_ms` for the overall operation and `observation_ms` for post-dispatch reads and waits. Traces describe the dispatch separately. The top-level `verification_status` includes the optional check. The verification metadata excludes observed field contents.
 

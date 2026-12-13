@@ -5,6 +5,10 @@
 - Run the MCP server through the installed console script. Report the package version, source identity, macOS permission state and recovery guidance.
 - Inspect one window using ScreenCaptureKit and Apple Vision. Bind each visual click to a recent snapshot and its original process.
 - Verify a requested AXValue transition with the optional `verify` parameter on semantic and visual clicks. Poll the observation without repeating a possible mutation.
+- Recheck button identity after the precondition, bound the observation traversal by the remaining time and read the value of the unique match only.
+- Honor explicit state filters in AX waits and actions. Use `enabled=None` to wait for a visible static label.
+- Score weighted candidates once and require a unique match for all supplied fields under `fallback_exact`.
+- Reuse validated MCP schemas across calls and isolate tool discovery responses.
 - Exercise text, AXPress, window capture and OCR in a private nonactivating test panel. Support cancellation and local diagnostic reports.
 - Require explicit, unique AX targets. Writes use AXValue with read-back. Keep legacy raw input tools discoverable and return `unsupported_in_background` on the strict backend.
 - Preserve the original action uncertainty and error codes across workflow waits and failed verification.
