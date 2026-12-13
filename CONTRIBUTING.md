@@ -10,10 +10,13 @@ source .venv/bin/activate
 python -m pip install -e '.[dev,macos]' build
 python -m pip check
 ruff check .
+python -m mypy src/mac_maestro
 python -m pytest -q -rs --tb=short
 ```
 
 The normal suite uses doubles and a real MCP client over stdio. Do not start user apps or request desktop permissions for these checks. Install the macOS extra on a Mac to avoid skipping the simulated AX coverage.
+
+CI checks the package with strict mypy settings. The development extra includes the JSON Schema type stubs. Five PyObjC modules expose native symbols dynamically without stubs. Only these imports are exempt from missing-type errors. Native tests exercise the macOS behavior separately.
 
 ## Check the distribution
 
@@ -42,6 +45,8 @@ MAC_MAESTRO_NATIVE_TESTS=1 python -I tests/benchmark_native.py
 ```
 
 Run the benchmark from the environment containing the installed package and the macOS extra. It uses a fresh helper directory, one panel and the installed MCP executable. A blocked or skipped native check leaves native coverage unverified. Keep the PR in draft until both real paths pass.
+
+The [paired benchmark](docs/BENCHMARK.md#paired-comparison) needs a second trusted installation with a distinct source fingerprint. Both servers must support verified clicks. It uses the same nonactivating panel with 96 extra labels and requires Accessibility access.
 
 ## Pull requests
 

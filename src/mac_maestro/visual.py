@@ -139,7 +139,7 @@ def _point_is_onscreen(point: tuple[float, float]) -> bool:
     import Quartz as cg
 
     status, _, count = cg.CGGetDisplaysWithPoint(point, 1, None, None)
-    return status == cg.kCGErrorSuccess and count > 0
+    return bool(status == cg.kCGErrorSuccess and count > 0)
 
 
 def _same_bounds(reference: Bounds, candidate: Bounds) -> bool:

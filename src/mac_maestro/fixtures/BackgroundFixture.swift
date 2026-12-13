@@ -28,7 +28,17 @@ final class Controller: NSObject, NSApplicationDelegate {
         panel.contentView?.addSubview(field)
         panel.contentView?.addSubview(button)
         panel.contentView?.addSubview(counter)
-        if CommandLine.arguments.count == 4,
+        if CommandLine.arguments.last == "--extra-labels" {
+            for index in 0..<96 {
+                let cell = NSTextField(labelWithString: String(index))
+                cell.font = .systemFont(ofSize: 8)
+                cell.setAccessibilityLabel("Benchmark cell \(index)")
+                cell.frame = NSRect(x: 4 + 13 * (index % 24), y: 3 + 11 * (index / 24),
+                                    width: 13, height: 11)
+                panel.contentView?.addSubview(cell)
+            }
+        }
+        if CommandLine.arguments.count >= 4,
            let left = Double(CommandLine.arguments[2]), let top = Double(CommandLine.arguments[3]) {
             panel.setFrameTopLeftPoint(NSPoint(x: left, y: top))
         }

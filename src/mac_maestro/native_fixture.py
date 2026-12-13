@@ -8,9 +8,15 @@ import shutil
 import signal
 from importlib.resources import files
 from pathlib import Path
+from typing import Protocol
 
 from .errors import MacMaestroError
 from .visual import Bounds, _onscreen_windows
+
+
+class FixtureApplication(Protocol):
+    def isTerminated(self) -> bool: ...
+    def terminate(self) -> bool: ...
 
 
 def _free_frame_origin(
@@ -114,7 +120,7 @@ class NativeFixture:
             log_name="compiler.log",
         )
 
-    def _owned_apps(self) -> list[object]:
+    def _owned_apps(self) -> list[FixtureApplication]:
         from AppKit import NSRunningApplication
 
         apps = [
@@ -134,8 +140,11 @@ class NativeFixture:
             raise MacMaestroError("Fixture identity is ambiguous.", code="fixture_identity_failed")
         return apps
 
-    async def launch(self, *, prefer_clear_space: bool = False) -> None:
+    async def launch(
+        self, *, prefer_clear_space: bool = False, extra_labels: bool = False
+    ) -> None:
         position = _visual_position_args() if prefer_clear_space else ()
+        options = ("--extra-labels",) if extra_labels else ()
         self.launch_attempted = True
         await self._command(
             "/usr/bin/open",
@@ -145,6 +154,7 @@ class NativeFixture:
             "--args",
             str(self.ready),
             *position,
+            *options,
             timeout=10,
             log_name="launch.log",
         )

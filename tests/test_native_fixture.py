@@ -22,7 +22,10 @@ def test_choose_only_a_fully_clear_fixture_frame(occupied, expected):
     assert _free_frame_origin((-1000, -300, 1000, 620), (320, 192), occupied) == expected
 
 
-def test_visual_launch_places_only_its_background_fixture(running_fixture, monkeypatch):
+@pytest.mark.parametrize("extra_labels", [False, True])
+def test_visual_launch_places_only_its_background_fixture(
+    running_fixture, monkeypatch, extra_labels
+):
     fixture, _ = running_fixture
     commands = []
     monkeypatch.setattr("mac_maestro.native_fixture._visual_position_args", lambda: ("80", "810"))
@@ -32,10 +35,10 @@ def test_visual_launch_places_only_its_background_fixture(running_fixture, monke
         fixture.ready.write_text("7")
 
     monkeypatch.setattr(fixture, "_command", command)
-    asyncio.run(fixture.launch(prefer_clear_space=True))
-    assert commands == [
-        ("/usr/bin/open", "-g", "-n", str(fixture.app), "--args", str(fixture.ready), "80", "810")
-    ]
+    asyncio.run(fixture.launch(prefer_clear_space=True, extra_labels=extra_labels))
+    expected = ("/usr/bin/open", "-g", "-n", str(fixture.app), "--args", str(fixture.ready))
+    options = ("--extra-labels",) if extra_labels else ()
+    assert commands == [(*expected, "80", "810", *options)]
 
 
 def test_prepare_loads_packaged_source_and_builds_only_private_app(tmp_path, monkeypatch):
@@ -180,3 +183,55 @@ def test_benchmark_keeps_first_measurement_out_of_warm_percentiles():
     assert result["first_ms"] == {"ocr": 1000}
     assert result["warm_ms"] == {"ocr": {"p50": 10, "p95": 19}}
     assert result["warm_samples"] == 20
+
+
+@pytest.mark.parametrize("changed_at", [None, "before", "after"])
+def test_benchmark_stops_on_focus_change_without_retrying_the_tool(changed_at):
+    from benchmark_native import checked_call
+
+    calls = []
+
+    def check_focus():
+        if changed_at == ("after" if calls else "before"):
+            raise RuntimeError("focus_changed")
+
+    async def call_tool(name, arguments):
+        calls.append(name)
+        return SimpleNamespace(isError=False, structuredContent={"ok": True})
+
+    session = SimpleNamespace(call_tool=call_tool)
+    if changed_at is None:
+        assert asyncio.run(checked_call(session, check_focus, "get_ui_snapshot")) == {"ok": True}
+    else:
+        with pytest.raises(RuntimeError, match="focus_changed"):
+            asyncio.run(checked_call(session, check_focus, "get_ui_snapshot"))
+    assert calls == ([] if changed_at == "before" else ["get_ui_snapshot"])
+
+
+@pytest.mark.parametrize("change", ["none", "counter", "missing", "truncated"])
+def test_paired_benchmark_requires_a_complete_grid_and_the_expected_counter(change):
+    from benchmark_native import panel_size
+
+    labels = [
+        {"element_id": str(i), "role": "AXStaticText", "description": f"Benchmark cell {i}"}
+        for i in range(96)
+    ]
+    counter = {
+        "element_id": "counter",
+        "role": "AXStaticText",
+        "description": "Fixture count",
+        "value": "42" if change != "counter" else "41",
+    }
+    if change == "missing":
+        labels.pop()
+    panel = {
+        "element_id": "window",
+        "role": "AXWindow",
+        "truncated": change == "truncated",
+        "children": [*labels, counter],
+    }
+    if change == "none":
+        assert panel_size(panel, 42) == 98
+    else:
+        with pytest.raises(RuntimeError, match="benchmark"):
+            panel_size(panel, 42)

@@ -42,6 +42,7 @@ jobs:
           MAC_MAESTRO_ALLOW_FOREGROUND_CLICK: "0"
         run: |
           ruff check .
+          python -m mypy src/mac_maestro
           python -m pytest -q -rs --tb=short
           xcrun swiftc -typecheck src/mac_maestro/fixtures/BackgroundFixture.swift
           xcrun swiftc -parse-as-library -typecheck src/mac_maestro/fixtures/VisualCapture.swift
