@@ -7,7 +7,7 @@ from ..models import AXNodeSnapshot, ElementMatch, PressAction, ScrollAction, Ty
 class MockBackend:
     def __init__(self, root: AXNodeSnapshot) -> None:
         self.root = root
-        self.executed: list[dict] = []
+        self.executed: list[dict[str, object]] = []
 
     def snapshot(self, bundle_id: str) -> AXNodeSnapshot:
         return self.root

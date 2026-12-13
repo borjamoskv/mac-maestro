@@ -261,9 +261,9 @@ def _compare_match_payload(
 
     original_confidence = original.get("confidence")
     replayed_confidence = replayed.get("confidence")
-    is_orig_num = isinstance(original_confidence, int | float)
-    is_repl_num = isinstance(replayed_confidence, int | float)
-    if is_orig_num and is_repl_num:
+    if isinstance(original_confidence, int | float) and isinstance(
+        replayed_confidence, int | float
+    ):
         delta = abs(float(original_confidence) - float(replayed_confidence))
         if delta >= 0.2:
             findings.append(

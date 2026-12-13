@@ -7,6 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 VerificationStatus = Literal["verified", "unverified", "failed", "not_applicable"]
+TracePhase = Literal["snapshot", "match", "safety", "execute", "result", "error"]
 
 
 class ActionOutcome(BaseModel):
@@ -117,18 +118,11 @@ UIAction = (
 class TraceEvent(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    phase: Literal[
-        "snapshot",
-        "match",
-        "safety",
-        "execute",
-        "result",
-        "error",
-    ]
+    phase: TracePhase
     action_index: int
     action_kind: str
     message: str
-    payload: dict = Field(default_factory=dict)
+    payload: dict[str, object] = Field(default_factory=dict)
 
 
 class RunTrace(BaseModel):

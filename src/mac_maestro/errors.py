@@ -1,4 +1,4 @@
-from .models import VerificationStatus
+from .models import ElementMatch, VerificationStatus
 
 
 class MacMaestroError(Exception):
@@ -59,7 +59,7 @@ class ConfidenceBelowThresholdError(MacMaestroError):
         self,
         score: float,
         threshold: float,
-        candidates: list,
+        candidates: list[ElementMatch],
     ) -> None:
         self.score = score
         self.threshold = threshold

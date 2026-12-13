@@ -6,6 +6,7 @@ from .models import (
     ElementMatch,
     RunTrace,
     TraceEvent,
+    TracePhase,
     VerificationStatus,
 )
 
@@ -22,24 +23,20 @@ class TraceCollector:
     def add(
         self,
         *,
-        phase: str,
+        phase: TracePhase,
         action_index: int,
         action_kind: str,
         message: str,
-        payload: dict | None = None,
+        payload: dict[str, object] | None = None,
     ) -> None:
         event = TraceEvent(
-            phase=phase,  # type: ignore[arg-type]
+            phase=phase,
             action_index=action_index,
             action_kind=action_kind,
             message=message,
             payload=payload or {},
         )
         self._events.append(event)
-
-        # Track the latest snapshot for _resolve_match access.
-        if phase == "snapshot" and payload and "bundle_id" in payload:
-            pass  # snapshot stored by runtime directly on last_snapshot
 
     def set_snapshot(self, snapshot: AXNodeSnapshot) -> None:
         """Store the most recent AX snapshot for matcher access."""

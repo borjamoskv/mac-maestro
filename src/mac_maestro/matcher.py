@@ -107,13 +107,14 @@ def score_node(
 
 
 def find_best_match(root: AXNodeSnapshot, selector: ElementSelector) -> ElementMatch:
-    candidates = [
-        match for node in walk_nodes(root) if (match := score_node(node, selector)) is not None
-    ]
+    return best_candidate(find_all_matches(root, selector), selector)
+
+
+def best_candidate(candidates: list[ElementMatch], selector: ElementSelector) -> ElementMatch:
+    """Choose from the ranked list already used for confidence reporting."""
     if not candidates:
         raise ElementNotFoundError(f"No element matched selector: {selector.model_dump()}")
 
-    candidates.sort(key=lambda m: m.confidence, reverse=True)
     best = candidates[0]
 
     if len(candidates) > 1:
