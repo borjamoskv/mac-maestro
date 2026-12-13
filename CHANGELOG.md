@@ -1,1 +1,14 @@
-/Users/borjafernandezangulo/10_PROJECTS/cortexpersist-monorepo/CHANGELOG.md
+# Changelog
+
+## 0.3.0
+
+- Run the MCP server through the installed console script. Report the package version, source identity, macOS permission state and recovery guidance.
+- Inspect one window using ScreenCaptureKit and Apple Vision. Bind each visual click to a recent snapshot and its original process.
+- Verify a requested AXValue transition with the optional `verify` parameter on semantic and visual clicks. Poll the observation without repeating a possible mutation.
+- Exercise text, AXPress, window capture and OCR in a private nonactivating test panel. Support cancellation and local diagnostic reports.
+- Require explicit, unique AX targets. Writes use AXValue with read-back. Keep legacy raw input tools discoverable and return `unsupported_in_background` on the strict backend.
+- Preserve the original action uncertainty and error codes across workflow waits and failed verification.
+
+### Upgrading from 0.2.1
+
+Update the environment containing `mac-maestro-mcp` and reconnect its host. The server uses the 1.x MCP SDK. Replace untargeted typing and global key sequences with explicit selectors and advertised AX actions. Direct visual input is disabled unless explicitly enabled at server startup.

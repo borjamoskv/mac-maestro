@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mac-maestro"
-version = "0.2.1"
+version = "0.3.0"
 description = "Semantic-first macOS GUI automation with safety gates and structured traces."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -30,12 +30,15 @@ classifiers = [
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
   "Topic :: Software Development :: Testing",
   "Topic :: System :: Systems Administration",
 ]
 dependencies = [
   "pydantic>=2.8.0,<3.0.0",
   "mcp>=1.28,<2",
+  "anyio>=4.5,<5",
+  "jsonschema>=4.20,<5",
 ]
 
 [project.urls]
@@ -80,6 +83,9 @@ strict = true
 warn_unused_ignores = true
 disallow_untyped_defs = true
 no_implicit_optional = true
+
+[tool.hatch.build]
+exclude = ["*.bak", "*.pyc", "__pycache__", ".DS_Store"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/mac_maestro"]
