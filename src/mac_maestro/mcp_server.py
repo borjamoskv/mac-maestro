@@ -1,35 +1,75 @@
 import asyncio
+import json
+from base64 import b64encode
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from typing import Any
 
+import anyio
 import mcp.types as types
+from jsonschema import ValidationError as SchemaError
+from jsonschema import validate
 from mcp.server import NotificationOptions, Server
+from mcp.server.models import InitializationOptions
 from mcp.server.stdio import stdio_server
+from pydantic import ValidationError
 
 from mac_maestro import (
     ClickAction,
-    DoubleClickAction,
     ElementSelector,
-    HoverAction,
     MacMaestro,
-    PressAction,
-    RightClickAction,
-    ScrollAction,
     TypeAction,
 )
+from mac_maestro.diagnostics import PACKAGE_VERSION, RuntimeServices
 from mac_maestro.errors import MacMaestroError
+from mac_maestro.models import RunTrace
+from mac_maestro.visual import VisualService
 
 
 # Initialize MacMaestro with default config
 # We don't specify bundle_id here as tools will take it as an argument
 def get_maestro(bundle_id: str) -> MacMaestro:
-    return MacMaestro(bundle_id=bundle_id)
+    from mac_maestro.backends.ax import AXBackend
 
-server = Server("mac-maestro")
+    return MacMaestro(bundle_id=bundle_id, backend=AXBackend(), min_confidence=0.85)
+
+
+def create_runtime() -> RuntimeServices:
+    return RuntimeServices(_execute_ui)
+
+
+def create_visual_service() -> VisualService:
+    return VisualService()
+
+
+@dataclass(frozen=True)
+class MCPServices:
+    runtime: RuntimeServices
+    visual: VisualService
+
+
+@asynccontextmanager
+async def server_lifespan(server: Server) -> AsyncIterator[MCPServices]:
+    runtime = create_runtime()
+    try:
+        visual = create_visual_service()
+        try:
+            yield MCPServices(runtime, visual)
+        finally:
+            visual.close()
+    finally:
+        with anyio.CancelScope(shield=True):
+            await runtime.close()
+
+
+server = Server("mac-maestro", version=PACKAGE_VERSION, lifespan=server_lifespan)
+
 
 @server.list_tools()
 async def handle_list_tools() -> list[types.Tool]:
     """List available tools for macOS automation."""
-    return [
+    tools = [
         types.Tool(
             name="get_ui_snapshot",
             description="Captures the UI accessibility tree for a given application.",
@@ -189,117 +229,291 @@ async def handle_list_tools() -> list[types.Tool]:
             },
         ),
     ]
+    unsupported = {
+        "press_key",
+        "double_click_element",
+        "right_click_element",
+        "hover_element",
+        "scroll_in_app",
+    }
+    for tool in tools:
+        tool.inputSchema["additionalProperties"] = False
+        tool.inputSchema["properties"]["bundle_id"]["minLength"] = 1
+        if tool.name in unsupported:
+            tool.description = (
+                "Unavailable in strict background mode; returns unsupported_in_background."
+            )
+        elif tool.name == "click_element":
+            tool.description = (
+                "Invoke advertised AXPress on one exact match; no mouse fallback. "
+                "Functional outcome remains unverified."
+            )
+        elif tool.name == "type_in_app":
+            tool.description = (
+                "Write AXValue directly to one exact target and verify by read-back; "
+                "never focuses or types globally."
+            )
+            tool.inputSchema["properties"]["description"] = {"type": "string"}
+        if tool.name in {"click_element", "type_in_app"}:
+            tool.inputSchema["anyOf"] = [
+                {"required": [key]} for key in ("role", "title", "description")
+            ]
+    tools.extend(
+        [
+            types.Tool(
+                name="get_visual_snapshot",
+                description=(
+                    "Capture one window from a running app and return its image and local OCR. "
+                    "If multiple windows match, choose a returned window ID and call again. "
+                    "Use when the accessibility tree omits a control or the task depends on "
+                    "layout, an icon, or a custom canvas."
+                ),
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "bundle_id": {"type": "string", "minLength": 1},
+                        "window_id": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": (1 << 32) - 1,
+                        },
+                    },
+                    "required": ["bundle_id"],
+                    "additionalProperties": False,
+                },
+                annotations=types.ToolAnnotations(readOnlyHint=True),
+            ),
+            types.Tool(
+                name="click_visual_target",
+                description=(
+                    "Target one point in a fresh get_visual_snapshot image. The default method "
+                    "invokes advertised AXPress at that point. When no AX action is available, "
+                    "foreground clicks require local opt-in and the target window already active. "
+                    "Observe the app after dispatch to verify the effect."
+                ),
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "snapshot_id": {"type": "string", "minLength": 1},
+                        "x": {
+                            "type": "number",
+                            "minimum": 0,
+                            "exclusiveMaximum": 1,
+                            "description": "Horizontal position from the left in [0, 1).",
+                        },
+                        "y": {
+                            "type": "number",
+                            "minimum": 0,
+                            "exclusiveMaximum": 1,
+                            "description": "Vertical position from the top in [0, 1).",
+                        },
+                        "method": {
+                            "type": "string",
+                            "enum": ["accessibility", "foreground"],
+                            "default": "accessibility",
+                        },
+                    },
+                    "required": ["snapshot_id", "x", "y"],
+                    "additionalProperties": False,
+                },
+            ),
+            types.Tool(
+                name="get_runtime_status",
+                description=(
+                    "Read the server's identity, source fingerprint, permissions, focus "
+                    "observability and visual click settings. Optionally check a target process."
+                ),
+                inputSchema={
+                    "type": "object",
+                    "properties": {"bundle_id": {"type": "string", "minLength": 1}},
+                    "additionalProperties": False,
+                },
+            ),
+            types.Tool(
+                name="run_background_self_test",
+                description=(
+                    "Start or reuse the active test of our private nonactivating fixture. "
+                    "With visual=true, test a window PNG, OCR, and an accessibility click "
+                    "on the recognized button. Poll its run_id for the outcome."
+                ),
+                inputSchema={
+                    "type": "object",
+                    "properties": {"visual": {"type": "boolean", "default": False}},
+                    "additionalProperties": False,
+                },
+                annotations=types.ToolAnnotations(
+                    readOnlyHint=False,
+                    destructiveHint=False,
+                    idempotentHint=False,
+                    openWorldHint=False,
+                ),
+            ),
+            types.Tool(
+                name="cancel_background_self_test",
+                description=(
+                    "Request cancellation of a private self-test by run_id. "
+                    "Cleanup completes before the job becomes interrupted."
+                ),
+                inputSchema={
+                    "type": "object",
+                    "properties": {"run_id": {"type": "string", "minLength": 1}},
+                    "required": ["run_id"],
+                    "additionalProperties": False,
+                },
+                annotations=types.ToolAnnotations(
+                    readOnlyHint=False,
+                    destructiveHint=False,
+                    idempotentHint=True,
+                    openWorldHint=False,
+                ),
+            ),
+            types.Tool(
+                name="get_background_self_test_result",
+                description="Read a self-test's status, checks, cleanup and local report path.",
+                inputSchema={
+                    "type": "object",
+                    "properties": {"run_id": {"type": "string", "minLength": 1}},
+                    "required": ["run_id"],
+                    "additionalProperties": False,
+                },
+                annotations=types.ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+            ),
+        ]
+    )
+    return tools
 
-@server.call_tool()
+
+def _result(
+    payload: dict[str, Any], *, is_error: bool = False, image: bytes | None = None
+) -> types.CallToolResult:
+    content: list[types.ContentBlock] = [
+        types.TextContent(type="text", text=json.dumps(payload, ensure_ascii=False)),
+    ]
+    if image is not None:
+        content.append(
+            types.ImageContent(type="image", mimeType="image/png", data=b64encode(image).decode())
+        )
+    return types.CallToolResult(
+        content=content,
+        structuredContent=payload,
+        isError=is_error,
+    )
+
+
+def _failure(error: MacMaestroError) -> types.CallToolResult:
+    trace = RunTrace(
+        ok=False,
+        error=str(error),
+        error_code=error.code,
+        verification_status=error.verification_status,
+        may_have_modified=error.may_have_modified,
+    )
+    return _result(trace.model_dump(mode="json"), is_error=True)
+
+
+@server.call_tool(validate_input=False)
 async def handle_call_tool(
-    name: str, arguments: dict[str, Any] | None
-) -> list[types.TextContent | types.ImageContent | types.EmbeddedResource]:
-    """Handle tool execution requests."""
-    if not arguments:
-        raise ValueError("Missing arguments")
-
-    bundle_id = arguments.get("bundle_id")
-    if not bundle_id:
-        raise ValueError("Missing bundle_id")
-
-    maestro = get_maestro(bundle_id)
-
+    name: str,
+    arguments: dict[str, Any] | None,
+) -> types.CallToolResult:
+    tools = {tool.name: tool for tool in await handle_list_tools()}
+    if name not in tools:
+        return _failure(MacMaestroError("Unknown tool.", code="unknown_tool"))
     try:
-        if name == "get_ui_snapshot":
-            snapshot = maestro.backend.snapshot(bundle_id)
-            return [types.TextContent(type="text", text=snapshot.model_dump_json(indent=2))]
-
-        elif name == "click_element":
-            selector = ElementSelector(
-                role=arguments.get("role"),
-                title=arguments.get("title"),
-                description=arguments.get("description"),
+        validate(arguments, tools[name].inputSchema)
+    except SchemaError as exc:
+        return _failure(MacMaestroError(exc.message, code="invalid_arguments"))
+    assert arguments is not None
+    if name in {
+        "press_key",
+        "double_click_element",
+        "right_click_element",
+        "hover_element",
+        "scroll_in_app",
+    }:
+        return _failure(
+            MacMaestroError(
+                f"{name} is unavailable in strict background mode.",
+                code="unsupported_in_background",
             )
-            trace = maestro.run([ClickAction(selector=selector)])
-            return [types.TextContent(type="text", text=trace.model_dump_json(indent=2))]
-
-        elif name == "type_in_app":
-            selector = None
-            if arguments.get("role") or arguments.get("title"):
-                selector = ElementSelector(
-                    role=arguments.get("role"),
-                    title=arguments.get("title"),
-                )
-            
-            action = TypeAction(
-                text=arguments.get("text", ""),
-                selector=selector,
-                clear_first=arguments.get("clear_first", True),
+        )
+    try:
+        services: MCPServices = server.request_context.lifespan_context
+        runtime = services.runtime
+        if name == "get_runtime_status":
+            payload = runtime.status(arguments.get("bundle_id"))
+            payload["visual"] = {
+                "foreground_click_enabled": services.visual.foreground_enabled,
+                "screen_recording_available": runtime.screen_recording_available(),
+            }
+            return _result(payload)
+        if name == "run_background_self_test":
+            return _result(
+                runtime.start(visual=services.visual if arguments.get("visual", False) else None)
             )
-            trace = maestro.run([action])
-            return [types.TextContent(type="text", text=trace.model_dump_json(indent=2))]
-
-        elif name == "double_click_element":
-            selector = ElementSelector(
-                role=arguments.get("role"),
-                title=arguments.get("title"),
-                description=arguments.get("description"),
+        if name == "cancel_background_self_test":
+            return _result(runtime.cancel(arguments["run_id"]))
+        if name == "get_background_self_test_result":
+            return _result(runtime.result(arguments["run_id"]))
+        if name == "get_visual_snapshot":
+            payload, image = await services.visual.snapshot(
+                arguments["bundle_id"], arguments.get("window_id")
             )
-            trace = maestro.run([DoubleClickAction(selector=selector)])
-            return [types.TextContent(type="text", text=trace.model_dump_json(indent=2))]
-
-        elif name == "right_click_element":
-            selector = ElementSelector(
-                role=arguments.get("role"),
-                title=arguments.get("title"),
-                description=arguments.get("description"),
+            return _result(payload, is_error=payload.get("ok") is False, image=image)
+        if name == "click_visual_target":
+            runtime.guard_mutation()
+            payload = await services.visual.click(
+                arguments["snapshot_id"],
+                arguments["x"],
+                arguments["y"],
+                arguments.get("method", "accessibility"),
+                guard_mutation=runtime.guard_mutation,
             )
-            trace = maestro.run([RightClickAction(selector=selector)])
-            return [types.TextContent(type="text", text=trace.model_dump_json(indent=2))]
+            return _result(payload, is_error=payload.get("ok") is False)
+        if name in {"click_element", "type_in_app"}:
+            runtime.guard_mutation()
+        payload = _execute_ui(name, arguments)
+        return _result(payload, is_error=payload.get("ok") is False)
+    except ValidationError as exc:
+        return _failure(MacMaestroError(str(exc), code="invalid_arguments"))
+    except MacMaestroError as exc:
+        return _failure(exc)
+    except OSError:
+        return _failure(MacMaestroError("Diagnostic I/O failed.", code="diagnostics_io_failed"))
+    except ImportError:
+        return _failure(
+            MacMaestroError("The macOS AX backend is unavailable.", code="backend_unavailable")
+        )
 
-        elif name == "hover_element":
-            selector = ElementSelector(
-                role=arguments.get("role"),
-                title=arguments.get("title"),
-                description=arguments.get("description"),
-            )
-            trace = maestro.run([HoverAction(selector=selector)])
-            return [types.TextContent(type="text", text=trace.model_dump_json(indent=2))]
 
-        elif name == "scroll_in_app":
-            target = None
-            if arguments.get("role") or arguments.get("title"):
-                target = ElementSelector(
-                    role=arguments.get("role"),
-                    title=arguments.get("title"),
-                )
-            action = ScrollAction(
-                direction=arguments.get("direction", "down"),
-                amount=arguments.get("amount", 3),
-                target=target,
-            )
-            trace = maestro.run([action])
-            return [types.TextContent(type="text", text=trace.model_dump_json(indent=2))]
+def _execute_ui(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    maestro = get_maestro(arguments["bundle_id"])
+    if name == "get_ui_snapshot":
+        return maestro.backend.snapshot(arguments["bundle_id"]).model_dump(mode="json")
+    selector = ElementSelector(
+        **{key: arguments[key] for key in ("role", "title", "description") if key in arguments}
+    )
+    if name == "click_element":
+        action = ClickAction(**selector.model_dump())
+    elif name == "type_in_app":
+        action = TypeAction(
+            text=arguments["text"],
+            target=selector,
+            clear_first=arguments.get("clear_first", True),
+        )
+    else:
+        raise MacMaestroError("Unknown UI action.", code="unknown_tool")
+    return maestro.run([action]).model_dump(mode="json")
 
-        elif name == "press_key":
-            action = PressAction(
-                key_code=arguments.get("key_code", 0),
-                modifiers=arguments.get("modifiers", []),
-            )
-            trace = maestro.run([action])
-            return [types.TextContent(type="text", text=trace.model_dump_json(indent=2))]
 
-        else:
-            raise ValueError(f"Unknown tool: {name}")
-
-    except MacMaestroError as e:
-        return [types.TextContent(type="text", text=f"Error: {str(e)}")]
-    except Exception as e:
-        return [types.TextContent(type="text", text=f"Unexpected error: {str(e)}")]
-
-async def main():
+async def _run_server():
     async with stdio_server() as (read_stream, write_stream):
         await server.run(
             read_stream,
             write_stream,
             InitializationOptions(
                 server_name="mac-maestro",
-                server_version="0.1.0",
+                server_version=PACKAGE_VERSION,
                 capabilities=server.get_capabilities(
                     notification_options=NotificationOptions(),
                     experimental_capabilities={},
@@ -307,6 +521,10 @@ async def main():
             ),
         )
 
+
+def main() -> None:
+    asyncio.run(_run_server())
+
+
 if __name__ == "__main__":
-    from mcp.server.models import InitializationOptions
-    asyncio.run(main())
+    main()

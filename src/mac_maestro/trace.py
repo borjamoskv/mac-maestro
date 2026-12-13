@@ -1,6 +1,13 @@
 from __future__ import annotations
 
-from .models import AXNodeSnapshot, ElementMatch, RunTrace, TraceEvent
+from .models import (
+    ActionOutcome,
+    AXNodeSnapshot,
+    ElementMatch,
+    RunTrace,
+    TraceEvent,
+    VerificationStatus,
+)
 
 
 class TraceCollector:
@@ -9,6 +16,8 @@ class TraceCollector:
         self._dry_run = dry_run
         self._candidates: list[ElementMatch] = []
         self.last_snapshot: AXNodeSnapshot | None = None
+        self._verification_status: VerificationStatus = "not_applicable"
+        self._may_have_modified = False
 
     def add(
         self,
@@ -46,13 +55,33 @@ class TraceCollector:
             dry_run=self._dry_run,
             events=self._events,
             candidates=self._candidates,
+            verification_status=self._verification_status,
+            may_have_modified=self._may_have_modified,
         )
 
-    def failure(self, error: str | None = None) -> RunTrace:
+    def record_outcome(self, outcome: ActionOutcome) -> None:
+        self._may_have_modified |= outcome.may_have_modified
+        if self._verification_status != "unverified":
+            self._verification_status = outcome.verification_status
+
+    def failure(
+        self,
+        error: str | None = None,
+        *,
+        error_code: str | None = None,
+        verification_status: VerificationStatus = "not_applicable",
+        may_have_modified: bool = False,
+    ) -> RunTrace:
+        modified = self._may_have_modified or may_have_modified
+        if modified and verification_status == "not_applicable":
+            verification_status = "unverified"
         return RunTrace(
             ok=False,
             dry_run=self._dry_run,
             error=error,
             events=self._events,
             candidates=self._candidates,
+            error_code=error_code,
+            verification_status=verification_status,
+            may_have_modified=modified,
         )

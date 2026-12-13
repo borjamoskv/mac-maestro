@@ -6,6 +6,13 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+VerificationStatus = Literal["verified", "unverified", "failed", "not_applicable"]
+
+
+class ActionOutcome(BaseModel):
+    verification_status: VerificationStatus = "unverified"
+    may_have_modified: bool = True
+
 
 class KeyModifier(StrEnum):
     COMMAND = "command"
@@ -26,6 +33,9 @@ class AXNodeSnapshot(BaseModel):
     enabled: bool = True
     visible: bool = True
     focused: bool = False
+    actions: list[str] = Field(default_factory=list)
+    value_settable: bool = False
+    truncated: bool = False
     children: list[AXNodeSnapshot] = Field(default_factory=list)
 
 
@@ -127,6 +137,9 @@ class RunTrace(BaseModel):
     ok: bool
     dry_run: bool = False
     error: str | None = None
+    error_code: str | None = None
+    verification_status: VerificationStatus = "not_applicable"
+    may_have_modified: bool = False
     events: list[TraceEvent] = Field(default_factory=list)
     candidates: list[ElementMatch] = Field(default_factory=list)
 
@@ -146,6 +159,9 @@ class RunTrace(BaseModel):
                     "ok": self.ok,
                     "dry_run": self.dry_run,
                     "error": self.error,
+                    "error_code": self.error_code,
+                    "verification_status": self.verification_status,
+                    "may_have_modified": self.may_have_modified,
                 }
             )
         )
@@ -153,7 +169,6 @@ class RunTrace(BaseModel):
             lines.append(json.dumps(event.model_dump(mode="json")))
         lines.append(json.dumps({"type": "trace_end", "ok": self.ok}))
         return "\n".join(lines)
-
 
 
 def walk_nodes(root: AXNodeSnapshot) -> Sequence[AXNodeSnapshot]:

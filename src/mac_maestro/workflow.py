@@ -50,7 +50,16 @@ class MaestroWorkflow:
         last_trace = None
         for attempt in range(max_retries):
             trace = self.maestro.run(actions)
-            if trace.ok:
+            if (
+                trace.ok
+                or trace.may_have_modified
+                or trace.error_code
+                not in {
+                    "element_not_found",
+                    "element_stale",
+                    "confidence_below_threshold",
+                }
+            ):
                 return trace
             last_trace = trace
             if attempt < max_retries - 1:
@@ -69,7 +78,8 @@ class MaestroWorkflow:
         Execute an action repeatedly until a condition is met.
         """
         for _ in range(max_attempts):
-            action_fn()
+            if not action_fn().ok:
+                return False
             if condition_fn():
                 return True
             time.sleep(interval)
@@ -106,11 +116,7 @@ class MaestroWorkflow:
                 root = self.maestro.backend.snapshot(self.maestro.bundle_id)
                 # In macOS AX tree, the root is typically the active window itself
                 # or contains window nodes.
-                if (
-                    root.role == "AXWindow"
-                    and root.title
-                    and title.lower() in root.title.lower()
-                ):
+                if root.role == "AXWindow" and root.title and title.lower() in root.title.lower():
                     return root
                 for child in root.children:
                     if (

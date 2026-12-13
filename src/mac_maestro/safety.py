@@ -47,11 +47,29 @@ class SafetyPolicy:
                 raise SafetyViolationError(f"Unknown action type: {type(action)!r}")
 
     def _validate_selector_action(self, action: ElementSelector) -> None:
+        if not any(
+            value and value.strip()
+            for value in (
+                action.role,
+                action.subrole,
+                action.title,
+                action.description,
+                action.value,
+                action.contains_text,
+            )
+        ):
+            raise SafetyViolationError(
+                "An explicit selector is required.", code="selector_required"
+            )
         title = (action.title or action.contains_text or "").strip().casefold()
         if not self.allow_destructive and title in DANGEROUS_TITLES:
             raise SafetyViolationError(f"Blocked destructive target: {title}")
 
     def _validate_type(self, action: TypeAction) -> None:
+        if action.target is None:
+            raise SafetyViolationError(
+                "Typing requires an explicit target.", code="selector_required"
+            )
         if len(action.text) > 10000:
             raise SafetyViolationError("Refusing to type absurd payload >10k chars.")
         if action.target is not None:

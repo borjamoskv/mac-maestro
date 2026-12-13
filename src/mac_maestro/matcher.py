@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .errors import ElementAmbiguousError, ElementNotFoundError
+from .errors import ActionExecutionError, ElementAmbiguousError, ElementNotFoundError
 from .models import AXNodeSnapshot, ElementMatch, ElementSelector, walk_nodes
 
 
@@ -140,3 +140,35 @@ def find_all_matches(
     candidates.sort(key=lambda m: m.confidence, reverse=True)
     return candidates
 
+
+def find_exact_match(root: AXNodeSnapshot, selector: ElementSelector) -> ElementMatch:
+    """Require every supplied selector field and reject incomplete search coverage."""
+    nodes = walk_nodes(root)
+    if any(node.truncated for node in nodes):
+        raise ActionExecutionError(
+            "Snapshot is truncated; uniqueness cannot be established.", code="snapshot_incomplete"
+        )
+    fields = ("role", "subrole", "title", "description", "value")
+    candidates = []
+    for node in nodes:
+        if not node.enabled or not node.visible:
+            continue
+        if any(
+            getattr(selector, field) is not None
+            and _norm(getattr(selector, field)) != _norm(getattr(node, field))
+            for field in fields
+        ):
+            continue
+        if selector.contains_text and _norm(selector.contains_text) not in _norm(
+            " | ".join((node.title or "", node.description or "", node.value or ""))
+        ):
+            continue
+        candidates.append(node)
+    if not candidates:
+        raise ElementNotFoundError("No element satisfies every selector field.")
+    if len(candidates) != 1:
+        raise ElementAmbiguousError("More than one element satisfies the selector.")
+    node = candidates[0]
+    return ElementMatch(
+        element_id=node.element_id, confidence=1.0, node=node, reasons=["all_fields:exact"]
+    )

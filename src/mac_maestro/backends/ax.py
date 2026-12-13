@@ -1,363 +1,322 @@
 from __future__ import annotations
 
-import contextlib
+import math
 import time
-from collections.abc import Iterable
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from AppKit import NSRunningApplication  # type: ignore
-from Quartz import (  # type: ignore
-    CGEventCreateKeyboardEvent,
-    CGEventCreateMouseEvent,
-    CGEventKeyboardSetUnicodeString,
-    CGEventPost,
-    CGPointMake,
-    kCGEventFlagMaskAlternate,
-    kCGEventFlagMaskCommand,
-    kCGEventFlagMaskControl,
-    kCGEventFlagMaskShift,
-    kCGEventLeftMouseDown,
-    kCGEventLeftMouseUp,
-    kCGEventMouseMoved,
-    kCGHIDEventTap,
+import Quartz
+from AppKit import NSRunningApplication, NSWorkspace
+from ApplicationServices import (
+    AXIsProcessTrustedWithOptions,
+    AXUIElementCopyActionNames,
+    AXUIElementCopyAttributeValue,
+    AXUIElementCopyElementAtPosition,
+    AXUIElementCreateApplication,
+    AXUIElementGetPid,
+    AXUIElementIsAttributeSettable,
+    AXUIElementPerformAction,
+    AXUIElementSetAttributeValue,
+    AXUIElementSetMessagingTimeout,
+    AXValueGetValue,
+    kAXValueCGPointType,
+    kAXValueCGSizeType,
 )
+from CoreFoundation import CFEqual, CFRunLoopRunInMode, kCFRunLoopDefaultMode
+from objc import error as ObjCError
 
 from ..errors import ActionExecutionError
-from ..models import AXNodeSnapshot, ElementMatch, PressAction, ScrollAction, TypeAction
+from ..models import (
+    ActionOutcome,
+    AXNodeSnapshot,
+    ClickAction,
+    ElementMatch,
+    PressAction,
+    ScrollAction,
+    TypeAction,
+    UIAction,
+)
+from ..safety import SafetyPolicy
 
-# PyObjC naming is mildly cursed.
-# Depending on the installed framework split, AX symbols may come from
-# ApplicationServices or Quartz.
-try:
-    from ApplicationServices import (  # type: ignore
-        AXIsProcessTrustedWithOptions,
-        AXUIElementCopyAttributeValue,
-        AXUIElementCreateApplication,
-        AXUIElementPerformAction,
-        AXUIElementSetAttributeValue,
-    )
-except ImportError:  # pragma: no cover
-    from Quartz import (  # type: ignore
-        AXIsProcessTrustedWithOptions,
-        AXUIElementCopyAttributeValue,
-        AXUIElementCreateApplication,
-        AXUIElementPerformAction,
-        AXUIElementSetAttributeValue,
-    )
-
-kAXChildrenAttribute = "AXChildren"
-kAXDescriptionAttribute = "AXDescription"
-kAXEnabledAttribute = "AXEnabled"
-kAXFocusedAttribute = "AXFocused"
-kAXFocusedWindowAttribute = "AXFocusedWindow"
-kAXMainWindowAttribute = "AXMainWindow"
-kAXPositionAttribute = "AXPosition"
-kAXPressAction = "AXPress"
-kAXRoleAttribute = "AXRole"
-kAXSizeAttribute = "AXSize"
-kAXSubroleAttribute = "AXSubrole"
-kAXTitleAttribute = "AXTitle"
 kAXTrustedCheckOptionPrompt = "AXTrustedCheckOptionPrompt"
-kAXValueAttribute = "AXValue"
-kAXVisibleAttribute = "AXVisible"
-kAXWindowsAttribute = "AXWindows"
-
-# Mouse event subtype sometimes exposed as kCGMouseButtonLeft, sometimes raw 0.
-try:  # pragma: no cover
-    from Quartz import kCGMouseButtonLeft  # type: ignore
-except ImportError:  # pragma: no cover
-    kCGMouseButtonLeft = 0  # type: ignore[assignment]
+# Unsupported attributes/actions, unimplemented capabilities, or absent values.
+_OPTIONAL_ERRORS = {-25205, -25206, -25208, -25212}
 
 
 @dataclass(slots=True, frozen=True)
 class AXBackendConfig:
-    prompt_for_access: bool = True
+    # Retained for source compatibility; True is rejected rather than opening a prompt.
+    prompt_for_access: bool = False
     snapshot_max_depth: int = 8
     snapshot_max_children: int = 200
     action_delay_seconds: float = 0.035
     traversal_delay_seconds: float = 0.0
+    messaging_timeout_seconds: float = 2.0
+
+    def __post_init__(self) -> None:
+        if self.prompt_for_access:
+            raise ValueError("Strict background mode cannot prompt for accessibility access.")
+        if not all(
+            math.isfinite(value)
+            for value in (
+                self.messaging_timeout_seconds,
+                self.action_delay_seconds,
+                self.traversal_delay_seconds,
+            )
+        ):
+            raise ValueError("Timeouts and delays must be finite.")
+        if self.messaging_timeout_seconds <= 0:
+            raise ValueError("messaging_timeout_seconds must be positive.")
+        if self.snapshot_max_depth < 0 or self.snapshot_max_children < 1:
+            raise ValueError("Invalid snapshot bounds.")
+        if self.action_delay_seconds < 0 or self.traversal_delay_seconds < 0:
+            raise ValueError("Delays cannot be negative.")
 
 
 class AXBackend:
-    """
-    Real macOS backend for mac-maestro.
+    """Validated AX actions and explicitly requested input in the focused window."""
 
-    Capabilities:
-    - Accessibility permission check
-    - App resolution by bundle id
-    - AX tree snapshot
-    - Semantic click via AXPress with mouse fallback
-    - Direct value setting for text fields with keyboard fallback
-    - Raw key press via CGEvent
-
-    Constraints:
-    - Requires macOS
-    - Requires Accessibility permission
-    - Requires PyObjC frameworks
-    """
+    requires_exact_selectors = True
 
     def __init__(self, config: AXBackendConfig | None = None) -> None:
         self.config = config or AXBackendConfig()
         self._element_cache: dict[str, Any] = {}
+        self._bundle_id: str | None = None
+        self._pid: int | None = None
+        self._generation = 0
+        self._sequence_focus: tuple[int, Any] | None = None
 
-    # -------------------------------------------------------------------------
-    # Public API required by BackendProtocol
-    # -------------------------------------------------------------------------
+    def begin_run(self) -> None:
+        self._sequence_focus = None
+
+    def validate_action(self, action: UIAction) -> None:
+        if not isinstance(action, (ClickAction, TypeAction)):
+            self._unsupported(action.kind)
 
     def snapshot(self, bundle_id: str) -> AXNodeSnapshot:
-        self.ensure_accessibility_permissions(prompt=self.config.prompt_for_access)
+        try:
+            return self._snapshot(bundle_id)
+        except (ObjCError, TimeoutError) as exc:
+            self._element_cache.clear()
+            self._pid = None
+            self._bundle_id = None
+            raise ActionExecutionError(
+                "The accessibility query failed.", code="ax_query_failed"
+            ) from exc
 
-        app_ref = self._app_ref(bundle_id)
-        root = self._best_root_element(app_ref)
+    def _snapshot(self, bundle_id: str) -> AXNodeSnapshot:
         self._element_cache.clear()
+        self._pid = None
+        self._bundle_id = None
+        self.ensure_accessibility_permissions()
+        pid = self._pid_for_bundle_id(bundle_id)
+        app_ref = AXUIElementCreateApplication(pid)
+        self._set_timeout(app_ref)
+        self._pid = pid
+        self._bundle_id = bundle_id
+        self._generation += 1
+        try:
+            return self._snapshot_element(
+                element=self._best_root_element(app_ref),
+                path="root",
+                depth=0,
+                bundle_id=bundle_id,
+            )
+        except (ActionExecutionError, ObjCError, TimeoutError):
+            self._element_cache.clear()
+            raise
 
-        return self._snapshot_element(
-            element=root,
-            path="root",
-            depth=0,
-            bundle_id=bundle_id,
+    def click(self, match: ElementMatch) -> ActionOutcome:
+        element = self._validated_element(match)
+        if "AXPress" not in self._actions(element):
+            self._unsupported("AXPress is not advertised by this element")
+        return self._mutate(lambda: AXUIElementPerformAction(element, "AXPress"))
+
+    def press_visual_point(
+        self,
+        bundle_id: str,
+        pid: int,
+        point: tuple[float, float],
+        bounds: tuple[float, float, float, float],
+        *,
+        before_dispatch: Callable[[], None],
+    ) -> ActionOutcome:
+        self.ensure_accessibility_permissions()
+
+        def prepare(_focus: tuple[int, Any]) -> Callable[[], int]:
+            self._validate_visual_target(bundle_id, pid, point, bounds)
+            app = AXUIElementCreateApplication(pid)
+            self._set_timeout(app)
+            element = self._value(
+                self._query(AXUIElementCopyElementAtPosition, app, *point, None), optional=True
+            )
+            if element is None:
+                raise ActionExecutionError(
+                    "Accessibility exposes no control at this point.", code="visual_no_ax_action"
+                )
+            self._set_timeout(element)
+            if self._value(self._query(AXUIElementGetPid, element, None)) != pid:
+                raise ActionExecutionError(
+                    "Element belongs to another process.", code="wrong_process"
+                )
+            if "AXPress" not in self._actions(element):
+                raise ActionExecutionError(
+                    "The control at this point does not advertise AXPress.",
+                    code="visual_no_ax_action",
+                )
+            window = self._read_attr(element, "AXWindow", optional=True)
+            self._require_visual_window_bounds(window, pid, bounds)
+            self._require_usable_element(element)
+            role = self._text(self._read_attr(element, "AXRole", optional=True))
+            title = self._text(self._read_attr(element, "AXTitle", optional=True))
+            description = self._text(self._read_attr(element, "AXDescription", optional=True))
+            policy = SafetyPolicy()
+            policy.validate(ClickAction(role=role, title=title, description=description))
+            if description and description.strip():
+                policy.validate(ClickAction(contains_text=description))
+            before_dispatch()
+            return lambda: AXUIElementPerformAction(element, "AXPress")
+
+        return self._mutate(prepare=prepare)
+
+    def click_foreground_visual_point(
+        self,
+        bundle_id: str,
+        pid: int,
+        point: tuple[float, float],
+        bounds: tuple[float, float, float, float],
+        *,
+        window_id: int,
+        before_dispatch: Callable[[], None],
+    ) -> ActionOutcome:
+        self.ensure_accessibility_permissions()
+
+        def prepare(focus: tuple[int, Any]) -> Callable[[], None]:
+            self._validate_visual_target(bundle_id, pid, point, bounds)
+            if focus[0] != pid:
+                raise ActionExecutionError(
+                    "Bring the captured window to the foreground before clicking.",
+                    code="visual_target_not_foreground",
+                )
+            self._require_visual_window_bounds(focus[1], pid, bounds)
+            if not Quartz.CGPreflightPostEventAccess():
+                raise ActionExecutionError(
+                    "macOS did not grant event posting access.", code="visual_event_post_denied"
+                )
+            source = Quartz.CGEventSourceCreate(Quartz.kCGEventSourceStatePrivate)
+            if source is None:
+                raise ActionExecutionError(
+                    "Cannot create a mouse event source.", code="visual_event_unavailable"
+                )
+            events = []
+            for kind in (Quartz.kCGEventLeftMouseDown, Quartz.kCGEventLeftMouseUp):
+                event = Quartz.CGEventCreateMouseEvent(
+                    source, kind, point, Quartz.kCGMouseButtonLeft
+                )
+                if event is None:
+                    raise ActionExecutionError(
+                        "Cannot create a mouse event.", code="visual_event_unavailable"
+                    )
+                Quartz.CGEventSetFlags(event, 0)
+                Quartz.CGEventSetIntegerValueField(event, Quartz.kCGMouseEventClickState, 1)
+                for field in (
+                    Quartz.kCGMouseEventWindowUnderMousePointer,
+                    Quartz.kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent,
+                ):
+                    Quartz.CGEventSetIntegerValueField(event, field, window_id)
+                events.append(event)
+            before_dispatch()
+
+            def dispatch() -> None:
+                for event in events:
+                    Quartz.CGEventPostToPid(pid, event)
+
+            return dispatch
+
+        return self._mutate(prepare=prepare, uncertain_code="visual_click_uncertain")
+
+    def type_text(self, action: TypeAction, match: ElementMatch | None) -> ActionOutcome:
+        SafetyPolicy(allow_destructive=True).validate(action)
+        if match is None:
+            raise ActionExecutionError(
+                "Typing requires a resolved target.", code="selector_required"
+            )
+        element = self._validated_element(match)
+        if not self._value_settable(element):
+            raise ActionExecutionError("AXValue is not writable.", code="value_not_settable")
+        current = self._read_attr(element, "AXValue")
+        if not isinstance(current, str):
+            raise ActionExecutionError(
+                "The target is not a readable text field.", code="invalid_target"
+            )
+        value = action.text if action.clear_first else current + action.text
+        return self._mutate(
+            lambda: AXUIElementSetAttributeValue(element, "AXValue", value),
+            verify=lambda: self._read_attr(element, "AXValue") == value,
         )
 
-    def click(self, match: ElementMatch) -> None:
-        element = self._resolve_cached_element(match.element_id)
-
-        if self._try_ax_press(element):
-            self._sleep_action_delay()
-            return
-
-        point = self._element_center(element)
-        self._mouse_left_click(point["x"], point["y"])
-        self._sleep_action_delay()
-
     def double_click(self, match: ElementMatch) -> None:
-        element = self._resolve_cached_element(match.element_id)
-        point = self._element_center(element)
-        self._mouse_left_double_click(point["x"], point["y"])
-        self._sleep_action_delay()
+        self._unsupported("double_click")
 
     def right_click(self, match: ElementMatch) -> None:
-        element = self._resolve_cached_element(match.element_id)
-        point = self._element_center(element)
-        self._mouse_right_click(point["x"], point["y"])
-        self._sleep_action_delay()
+        self._unsupported("right_click")
 
     def hover(self, match: ElementMatch) -> None:
-        element = self._resolve_cached_element(match.element_id)
-        point = self._element_center(element)
-        self._mouse_move(point["x"], point["y"])
-        self._sleep_action_delay()
-
-    def type_text(self, action: TypeAction, match: ElementMatch | None) -> None:
-        target = None if match is None else self._resolve_cached_element(match.element_id)
-
-        # Preferred path: write directly into AXValue when a target exists.
-        if target is not None:
-            if action.clear_first:
-                self._set_attr(target, kAXValueAttribute, "")
-
-            current = self._copy_attr(target, kAXValueAttribute)
-            next_value = f"{current or ''}{action.text}" if not action.clear_first else action.text
-
-            if self._set_attr(target, kAXFocusedAttribute, True):
-                self._sleep_action_delay()
-
-            if self._set_attr(target, kAXValueAttribute, next_value):
-                self._sleep_action_delay()
-                return
-
-        # Fallback path: type via keyboard events into the currently focused element.
-        if action.clear_first:
-            self._send_clear_shortcut()
-
-        self._send_text(action.text)
-        self._sleep_action_delay()
+        self._unsupported("hover")
 
     def press(self, action: PressAction) -> None:
-        flags = self._modifier_flags(action.modifiers)
-
-        down = CGEventCreateKeyboardEvent(None, action.key_code, True)
-        up = CGEventCreateKeyboardEvent(None, action.key_code, False)
-
-        if down is None or up is None:
-            raise ActionExecutionError("Failed to create keyboard events.")
-
-        try:
-            down.setFlags_(flags)  # PyObjC bridge
-            up.setFlags_(flags)
-        except AttributeError:
-            # Some bridge variants expose CGEventSetFlags instead of setFlags_.
-            try:
-                from Quartz import CGEventSetFlags  # type: ignore
-
-                CGEventSetFlags(down, flags)
-                CGEventSetFlags(up, flags)
-            except Exception as exc:  # pragma: no cover
-                raise ActionExecutionError(f"Failed to apply modifier flags: {exc}") from exc
-
-        CGEventPost(kCGHIDEventTap, down)
-        CGEventPost(kCGHIDEventTap, up)
-        self._sleep_action_delay()
+        self._unsupported("press")
 
     def scroll(self, action: ScrollAction, match: ElementMatch | None) -> None:
-        if match is not None:
-            element = self._resolve_cached_element(match.element_id)
-            point = self._element_center(element)
-            self._mouse_move(point["x"], point["y"])
-            self._sleep_action_delay()
+        self._unsupported("scroll")
 
-        try:
-            from Quartz import CGEventCreateScrollWheelEvent
-        except ImportError:
-            CGEventCreateScrollWheelEvent = None
+    @staticmethod
+    def _unsupported(operation: str) -> None:
+        raise ActionExecutionError(
+            f"Unsupported in strict background mode: {operation}.",
+            code="unsupported_in_background",
+        )
 
-        if CGEventCreateScrollWheelEvent is not None:
-            y_amount = 0
-            x_amount = 0
-            if action.direction == "up":
-                y_amount = action.amount
-            elif action.direction == "down":
-                y_amount = -action.amount
-            elif action.direction == "left":
-                x_amount = -action.amount
-            elif action.direction == "right":
-                x_amount = action.amount
-
-            try:
-                if y_amount != 0:
-                    evt = CGEventCreateScrollWheelEvent(None, 0, 1, y_amount)
-                else:
-                    evt = CGEventCreateScrollWheelEvent(None, 0, 2, 0, x_amount)
-
-                if evt is not None:
-                    CGEventPost(kCGHIDEventTap, evt)
-                    self._sleep_action_delay()
-                    return
-            except Exception:
-                pass
-
-        # Fallback using keyboard arrows
-        key_map = {"up": 126, "down": 125, "left": 123, "right": 124}
-        key_code = key_map.get(action.direction, 125)
-        for _ in range(action.amount):
-            self._send_key_combo(key_code=key_code, flags=0)
-            time.sleep(0.02)
-        self._sleep_action_delay()
-
-    def _mouse_left_double_click(self, x: float, y: float) -> None:
-        point = CGPointMake(x, y)
-        try:
-            from Quartz import CGEventSetIntegerValueField, kCGMouseEventClickState
-        except ImportError:
-            CGEventSetIntegerValueField = None
-            kCGMouseEventClickState = None
-
-        down1 = CGEventCreateMouseEvent(None, kCGEventLeftMouseDown, point, kCGMouseButtonLeft)
-        up1 = CGEventCreateMouseEvent(None, kCGEventLeftMouseUp, point, kCGMouseButtonLeft)
-        down2 = CGEventCreateMouseEvent(None, kCGEventLeftMouseDown, point, kCGMouseButtonLeft)
-        up2 = CGEventCreateMouseEvent(None, kCGEventLeftMouseUp, point, kCGMouseButtonLeft)
-
-        if CGEventSetIntegerValueField is not None and kCGMouseEventClickState is not None:
-            try:
-                CGEventSetIntegerValueField(down1, kCGMouseEventClickState, 1)
-                CGEventSetIntegerValueField(up1, kCGMouseEventClickState, 1)
-                CGEventSetIntegerValueField(down2, kCGMouseEventClickState, 2)
-                CGEventSetIntegerValueField(up2, kCGMouseEventClickState, 2)
-            except Exception:
-                pass
-
-        if down1 is None or up1 is None or down2 is None or up2 is None:
-            raise ActionExecutionError("Failed to create double click mouse events.")
-
-        CGEventPost(kCGHIDEventTap, down1)
-        CGEventPost(kCGHIDEventTap, up1)
-        time.sleep(0.05)
-        CGEventPost(kCGHIDEventTap, down2)
-        CGEventPost(kCGHIDEventTap, up2)
-
-    def _mouse_right_click(self, x: float, y: float) -> None:
-        point = CGPointMake(x, y)
-        try:
-            from Quartz import kCGEventRightMouseDown, kCGEventRightMouseUp, kCGMouseButtonRight
-        except ImportError:
-            kCGEventRightMouseDown = 3  # type: ignore[assignment]
-            kCGEventRightMouseUp = 4  # type: ignore[assignment]
-            kCGMouseButtonRight = 1  # type: ignore[assignment]
-
-        down = CGEventCreateMouseEvent(None, kCGEventRightMouseDown, point, kCGMouseButtonRight)
-        up = CGEventCreateMouseEvent(None, kCGEventRightMouseUp, point, kCGMouseButtonRight)
-
-        if down is None or up is None:
-            raise ActionExecutionError("Failed to create right click mouse events.")
-
-        CGEventPost(kCGHIDEventTap, down)
-        CGEventPost(kCGHIDEventTap, up)
-
-    def _mouse_move(self, x: float, y: float) -> None:
-        point = CGPointMake(x, y)
-        move = CGEventCreateMouseEvent(None, kCGEventMouseMoved, point, kCGMouseButtonLeft)
-        if move is None:
-            raise ActionExecutionError("Failed to create mouse move events.")
-        CGEventPost(kCGHIDEventTap, move)
-
-    # -------------------------------------------------------------------------
-    # Permissions / app resolution
-    # -------------------------------------------------------------------------
-
-    def ensure_accessibility_permissions(self, *, prompt: bool = True) -> None:
-        options = {kAXTrustedCheckOptionPrompt: bool(prompt)}
-        trusted = bool(AXIsProcessTrustedWithOptions(options))
-        if not trusted:
+    def ensure_accessibility_permissions(self, *, prompt: bool = False) -> None:
+        if prompt:
+            self._unsupported("accessibility permission prompt")
+        if not AXIsProcessTrustedWithOptions({kAXTrustedCheckOptionPrompt: False}):
             raise ActionExecutionError(
-                "Accessibility permission not granted. "
-                "Enable it in System Settings > Privacy & Security > Accessibility."
+                "Accessibility permission not granted. No permission prompt was opened.",
+                code="accessibility_denied",
             )
 
-    def _app_ref(self, bundle_id: str) -> Any:
-        pid = self._pid_for_bundle_id(bundle_id)
-        return AXUIElementCreateApplication(pid)
+    @staticmethod
+    def _pid_for_bundle_id(bundle_id: str) -> int:
+        # asyncio does not advance Cocoa's application-state cache. Service its
+        # pending notifications before resolving a target, without activating apps.
+        AXBackend._query(CFRunLoopRunInMode, kCFRunLoopDefaultMode, 0.01, False)
+        apps = AXBackend._query(
+            NSRunningApplication.runningApplicationsWithBundleIdentifier_, bundle_id
+        )
+        pids = {int(app.processIdentifier()) for app in apps if not app.isTerminated()}
+        if len(pids) != 1 or next(iter(pids), 0) <= 0:
+            raise ActionExecutionError(
+                f"Expected one running process for {bundle_id!r}; found {len(pids)}.",
+                code="target_process_unavailable",
+            )
+        return pids.pop()
 
-    def _pid_for_bundle_id(self, bundle_id: str) -> int:
-        apps = NSRunningApplication.runningApplicationsWithBundleIdentifier_(bundle_id)
-        if not apps:
-            raise ActionExecutionError(f"No running app found for bundle_id={bundle_id!r}")
-
-        # Prefer active/non-terminated instances if multiple exist.
-        chosen = None
-        for app in apps:
-            if not bool(app.isTerminated()):
-                chosen = app
-                if bool(app.isActive()):
-                    break
-
-        if chosen is None:
-            chosen = apps[0]
-
-        pid = int(chosen.processIdentifier())
-        if pid <= 0:
-            raise ActionExecutionError(f"Resolved invalid PID for bundle_id={bundle_id!r}")
-        return pid
-
-    # -------------------------------------------------------------------------
-    # Snapshot traversal
-    # -------------------------------------------------------------------------
+    def _set_timeout(self, element: Any) -> None:
+        self._check_error(
+            self._query(
+                AXUIElementSetMessagingTimeout, element, self.config.messaging_timeout_seconds
+            )
+        )
 
     def _best_root_element(self, app_ref: Any) -> Any:
-        # Prefer focused window, then main window, then first windows entry, then app ref.
-        for attr in (
-            kAXFocusedWindowAttribute,
-            kAXMainWindowAttribute,
-            kAXWindowsAttribute,
-        ):
-            value = self._copy_attr(app_ref, attr)
-            if value is None:
-                continue
-
-            if isinstance(value, (list, tuple)) and value:
-                return value[0]
-            return value
-
-        return app_ref
+        for attribute in ("AXFocusedWindow", "AXMainWindow"):
+            value = self._read_attr(app_ref, attribute, optional=True)
+            if value is not None:
+                return value
+        windows = self._read_attr(app_ref, "AXWindows", optional=True)
+        return windows[0] if windows else app_ref
 
     def _snapshot_element(
         self,
@@ -367,276 +326,301 @@ class AXBackend:
         depth: int,
         bundle_id: str,
     ) -> AXNodeSnapshot:
-        role = self._safe_str(self._copy_attr(element, kAXRoleAttribute)) or "AXUnknown"
-        subrole = self._safe_str(self._copy_attr(element, kAXSubroleAttribute))
-        title = self._safe_str(self._copy_attr(element, kAXTitleAttribute))
-        description = self._safe_str(self._copy_attr(element, kAXDescriptionAttribute))
-        value = self._safe_value(self._copy_attr(element, kAXValueAttribute))
-        enabled = self._safe_bool(self._copy_attr(element, kAXEnabledAttribute), default=True)
-        visible = self._safe_bool(self._copy_attr(element, kAXVisibleAttribute), default=True)
-        focused = self._safe_bool(self._copy_attr(element, kAXFocusedAttribute), default=False)
-
-        element_id = f"{bundle_id}:{path}"
+        self._set_timeout(element)
+        element_id = f"{bundle_id}:{self._generation}:{path}"
         self._element_cache[element_id] = element
-
+        attrs = {
+            key: self._read_attr(element, name, optional=True)
+            for key, name in (
+                ("role", "AXRole"),
+                ("subrole", "AXSubrole"),
+                ("title", "AXTitle"),
+                ("description", "AXDescription"),
+                ("value", "AXValue"),
+                ("enabled", "AXEnabled"),
+                ("visible", "AXVisible"),
+                ("focused", "AXFocused"),
+            )
+        }
+        raw_children = self._read_attr(element, "AXChildren", optional=True) or []
         children: list[AXNodeSnapshot] = []
-        if depth < self.config.snapshot_max_depth:
-            raw_children = self._copy_attr(element, kAXChildrenAttribute)
-            if isinstance(raw_children, (list, tuple)):
-                for idx, child in enumerate(raw_children[: self.config.snapshot_max_children]):
-                    child_path = f"{path}/{idx}"
-                    children.append(
-                        self._snapshot_element(
-                            element=child,
-                            path=child_path,
-                            depth=depth + 1,
-                            bundle_id=bundle_id,
-                        )
+        truncated = len(raw_children) > self.config.snapshot_max_children
+        if depth >= self.config.snapshot_max_depth:
+            truncated |= bool(raw_children)
+        else:
+            for idx, child in enumerate(raw_children[: self.config.snapshot_max_children]):
+                children.append(
+                    self._snapshot_element(
+                        element=child,
+                        path=f"{path}/{idx}",
+                        depth=depth + 1,
+                        bundle_id=bundle_id,
                     )
-                    if self.config.traversal_delay_seconds > 0:
-                        time.sleep(self.config.traversal_delay_seconds)
-
+                )
+                if self.config.traversal_delay_seconds:
+                    time.sleep(self.config.traversal_delay_seconds)
         return AXNodeSnapshot(
             element_id=element_id,
-            role=role,
-            subrole=subrole,
-            title=title,
-            description=description,
-            value=value,
-            enabled=enabled,
-            visible=visible,
-            focused=focused,
+            role=str(attrs["role"] or "AXUnknown"),
+            subrole=self._text(attrs["subrole"]),
+            title=self._text(attrs["title"]),
+            description=self._text(attrs["description"]),
+            value=self._text(attrs["value"]),
+            enabled=attrs["enabled"] is not None and bool(attrs["enabled"]),
+            visible=attrs["visible"] is None or bool(attrs["visible"]),
+            focused=bool(attrs["focused"]),
+            actions=self._actions(element),
+            value_settable=self._value_settable(element),
+            truncated=truncated,
             children=children,
         )
 
-    # -------------------------------------------------------------------------
-    # AX actions / fallbacks
-    # -------------------------------------------------------------------------
+    @staticmethod
+    def _text(value: Any) -> str | None:
+        return None if value is None else str(value)
 
-    def _try_ax_press(self, element: Any) -> bool:
-        try:
-            result = AXUIElementPerformAction(element, kAXPressAction)
-            return self._is_ax_success(result)
-        except Exception:
-            return False
+    def _validate_visual_target(
+        self,
+        bundle_id: str,
+        pid: int,
+        point: tuple[float, float],
+        bounds: tuple[float, float, float, float],
+    ) -> None:
+        left, top, width, height = bounds
+        x, y = point
+        if not all(map(math.isfinite, (*point, *bounds))) or not (
+            left <= x < left + width and top <= y < top + height
+        ):
+            raise ActionExecutionError("Point is outside the window.", code="invalid_target")
+        if self._pid_for_bundle_id(bundle_id) != pid:
+            raise ActionExecutionError("Target process changed.", code="target_process_changed")
 
-    def _element_center(self, element: Any) -> dict[str, float]:
-        position = self._copy_attr(element, kAXPositionAttribute)
-        size = self._copy_attr(element, kAXSizeAttribute)
-
-        pos_x, pos_y = self._extract_point(position)
-        width, height = self._extract_size(size)
-
-        if pos_x is None or pos_y is None or width is None or height is None:
+    def _require_visual_window_bounds(
+        self, window: Any, pid: int, bounds: tuple[float, float, float, float]
+    ) -> None:
+        if window is None or self._value(self._query(AXUIElementGetPid, window, None)) != pid:
             raise ActionExecutionError(
-                "Unable to resolve element screen coordinates for click fallback."
+                "Cannot bind the point to the captured window.", code="visual_window_mismatch"
             )
+        self._set_timeout(window)
+        position = self._read_attr(window, "AXPosition", optional=True)
+        size = self._read_attr(window, "AXSize", optional=True)
+        if position is not None and size is not None:
+            ok_origin, origin = self._query(AXValueGetValue, position, kAXValueCGPointType, None)
+            ok_size, dimensions = self._query(AXValueGetValue, size, kAXValueCGSizeType, None)
+            if (
+                ok_origin
+                and ok_size
+                and all(
+                    abs(actual - expected) <= 1
+                    for actual, expected in zip((*origin, *dimensions), bounds, strict=True)
+                )
+            ):
+                return
+        raise ActionExecutionError(
+            "Accessibility window bounds differ from the captured window.",
+            code="visual_window_mismatch",
+        )
 
-        return {
-            "x": pos_x + (width / 2.0),
-            "y": pos_y + (height / 2.0),
-        }
-
-    def _mouse_left_click(self, x: float, y: float) -> None:
-        point = CGPointMake(x, y)
-
-        move_evt = CGEventCreateMouseEvent(None, kCGEventMouseMoved, point, kCGMouseButtonLeft)
-        down_evt = CGEventCreateMouseEvent(None, kCGEventLeftMouseDown, point, kCGMouseButtonLeft)
-        up_evt = CGEventCreateMouseEvent(None, kCGEventLeftMouseUp, point, kCGMouseButtonLeft)
-
-        if move_evt is None or down_evt is None or up_evt is None:
-            raise ActionExecutionError("Failed to create mouse click events.")
-
-        CGEventPost(kCGHIDEventTap, move_evt)
-        CGEventPost(kCGHIDEventTap, down_evt)
-        CGEventPost(kCGHIDEventTap, up_evt)
-
-    def _send_text(self, text: str) -> None:
-        for ch in text:
-            down = CGEventCreateKeyboardEvent(None, 0, True)
-            up = CGEventCreateKeyboardEvent(None, 0, False)
-            if down is None or up is None:
-                raise ActionExecutionError("Failed to create unicode key events.")
-
-            CGEventKeyboardSetUnicodeString(down, len(ch), ch)
-            CGEventKeyboardSetUnicodeString(up, len(ch), ch)
-
-            CGEventPost(kCGHIDEventTap, down)
-            CGEventPost(kCGHIDEventTap, up)
-
-    def _send_clear_shortcut(self) -> None:
-        # Cmd+A then Delete (51)
-        self._send_key_combo(key_code=0, flags=kCGEventFlagMaskCommand)  # A
-        self._send_key_combo(key_code=51, flags=0)
-
-    def _send_key_combo(self, *, key_code: int, flags: int) -> None:
-        down = CGEventCreateKeyboardEvent(None, key_code, True)
-        up = CGEventCreateKeyboardEvent(None, key_code, False)
-        if down is None or up is None:
-            raise ActionExecutionError("Failed to create key combo events.")
-
-        try:
-            down.setFlags_(flags)
-            up.setFlags_(flags)
-        except AttributeError:
-            from Quartz import CGEventSetFlags  # type: ignore
-
-            CGEventSetFlags(down, flags)
-            CGEventSetFlags(up, flags)
-
-        CGEventPost(kCGHIDEventTap, down)
-        CGEventPost(kCGHIDEventTap, up)
-
-    def _modifier_flags(self, modifiers: Iterable[Any]) -> int:
-        flags = 0
-        for modifier in modifiers:
-            value = getattr(modifier, "value", modifier)
-            if value == "command":
-                flags |= int(kCGEventFlagMaskCommand)
-            elif value == "shift":
-                flags |= int(kCGEventFlagMaskShift)
-            elif value == "option":
-                flags |= int(kCGEventFlagMaskAlternate)
-            elif value == "control":
-                flags |= int(kCGEventFlagMaskControl)
-        return flags
-
-    # -------------------------------------------------------------------------
-    # AX wrappers / bridge normalization
-    # -------------------------------------------------------------------------
-
-    def _copy_attr(self, element: Any, attribute: str) -> Any | None:
-        try:
-            raw = AXUIElementCopyAttributeValue(element, attribute, None)
-        except TypeError:
-            # Some bridge variants expose a 2-arg version returning (err, value)
-            raw = AXUIElementCopyAttributeValue(element, attribute)
-        except Exception:
-            return None
-
-        err, value = self._unwrap_ax_result(raw)
-        if err != 0:
-            return None
-        return value
-
-    def _set_attr(self, element: Any, attribute: str, value: Any) -> bool:
-        try:
-            raw = AXUIElementSetAttributeValue(element, attribute, value)
-        except Exception:
-            return False
-        return self._is_ax_success(raw)
-
-    def _unwrap_ax_result(self, raw: Any) -> tuple[int, Any | None]:
-        # Common PyObjC patterns:
-        # - (err, value)
-        # - err
-        # - value only
-        if isinstance(raw, tuple):
-            if len(raw) == 2 and isinstance(raw[0], int):
-                return int(raw[0]), raw[1]
-            if len(raw) == 1 and isinstance(raw[0], int):
-                return int(raw[0]), None
-
-        if isinstance(raw, int):
-            return raw, None
-
-        return 0, raw
-
-    def _is_ax_success(self, raw: Any) -> bool:
-        err, _ = self._unwrap_ax_result(raw)
-        return err == 0
-
-    def _resolve_cached_element(self, element_id: str) -> Any:
-        try:
-            return self._element_cache[element_id]
-        except KeyError as exc:
+    def _validated_element(self, match: ElementMatch) -> Any:
+        element = self._element_cache.get(match.element_id)
+        if element is None or self._bundle_id is None or self._pid is None:
             raise ActionExecutionError(
-                f"Element {element_id!r} is not cached. Run snapshot() before action execution."
+                "Element is not in the current snapshot.", code="element_stale"
+            )
+        if self._pid_for_bundle_id(self._bundle_id) != self._pid:
+            raise ActionExecutionError("Target process changed.", code="target_process_changed")
+        self._set_timeout(element)
+        pid = self._value(self._query(AXUIElementGetPid, element, None))
+        if pid != self._pid:
+            raise ActionExecutionError("Element belongs to another process.", code="wrong_process")
+        for attribute, expected in (
+            ("AXRole", match.node.role),
+            ("AXSubrole", match.node.subrole),
+            ("AXTitle", match.node.title),
+            ("AXDescription", match.node.description),
+            ("AXValue", match.node.value),
+        ):
+            if self._text(self._read_attr(element, attribute, optional=True)) != expected:
+                raise ActionExecutionError("Element changed since selection.", code="element_stale")
+        self._require_usable_element(element)
+        return element
+
+    def _require_usable_element(self, element: Any) -> None:
+        if not self._read_attr(element, "AXEnabled", optional=True):
+            raise ActionExecutionError(
+                "Element is disabled or its state is unknown.", code="invalid_target"
+            )
+        if self._read_attr(element, "AXVisible", optional=True) is False:
+            raise ActionExecutionError("Element is not visible.", code="invalid_target")
+
+    def _focus_state(self) -> tuple[int, Any]:
+        try:
+            return self._capture_focus_state()
+        except (ObjCError, TimeoutError) as exc:
+            raise ActionExecutionError(
+                "Cannot observe foreground state.", code="focus_unavailable"
             ) from exc
 
-    # -------------------------------------------------------------------------
-    # Value coercion helpers
-    # -------------------------------------------------------------------------
-
-    def _safe_str(self, value: Any) -> str | None:
-        if value is None:
-            return None
+    def _capture_focus_state(self) -> tuple[int, Any]:
+        front = NSWorkspace.sharedWorkspace().frontmostApplication()
+        if front is None:
+            raise ActionExecutionError("Cannot determine the active app.", code="focus_unavailable")
+        pid = int(front.processIdentifier())
+        if pid <= 0:
+            raise ActionExecutionError("Invalid foreground PID.", code="focus_unavailable")
+        app_ref = AXUIElementCreateApplication(pid)
+        self._set_timeout(app_ref)
         try:
-            text = str(value).strip()
-        except Exception:
-            return None
-        return text or None
+            window = self._read_attr(app_ref, "AXFocusedWindow")
+        except ActionExecutionError as exc:
+            raise ActionExecutionError(
+                "Cannot determine the active window.", code="focus_unavailable"
+            ) from exc
+        if window is None:
+            raise ActionExecutionError("No active window to monitor.", code="focus_unavailable")
+        owner = self._value(self._query(AXUIElementGetPid, window, None))
+        if owner != pid:
+            raise ActionExecutionError(
+                "The active window does not belong to the active app.", code="focus_unavailable"
+            )
+        # A focus transition during observation must not become a valid baseline.
+        latest = NSWorkspace.sharedWorkspace().frontmostApplication()
+        if latest is None or int(latest.processIdentifier()) != pid:
+            raise ActionExecutionError(
+                "Active app changed during observation.", code="focus_changed"
+            )
+        latest_window = self._read_attr(app_ref, "AXFocusedWindow")
+        if latest_window is None or not self._same_focus((pid, window), (pid, latest_window)):
+            raise ActionExecutionError(
+                "Active window changed during observation.", code="focus_changed"
+            )
+        return pid, window
 
-    def _safe_bool(self, value: Any, *, default: bool) -> bool:
-        if value is None:
-            return default
+    @staticmethod
+    def _same_focus(before: tuple[int, Any], after: tuple[int, Any]) -> bool:
         try:
-            return bool(value)
-        except Exception:
-            return default
+            return before[0] == after[0] and bool(CFEqual(before[1], after[1]))
+        except (ObjCError, TimeoutError) as exc:
+            raise ActionExecutionError(
+                "Cannot compare foreground windows.", code="focus_unavailable"
+            ) from exc
 
-    def _safe_value(self, value: Any) -> str | None:
-        if value is None:
-            return None
-        if isinstance(value, (str, int, float, bool)):
-            return str(value)
+    def _check_focus_after(self, before: tuple[int, Any]) -> None:
         try:
-            return str(value)
-        except Exception:
-            return None
+            unchanged = self._same_focus(before, self._focus_state())
+        except (ActionExecutionError, ObjCError, TimeoutError) as exc:
+            raise ActionExecutionError(
+                "Cannot verify focus after the action; it may have modified the app. Do not retry.",
+                code="focus_unavailable",
+                verification_status="unverified",
+                may_have_modified=True,
+            ) from exc
+        if not unchanged:
+            raise ActionExecutionError(
+                "Focus changed after the action. Sequence stopped; focus was not restored.",
+                code="focus_changed",
+                verification_status="unverified",
+                may_have_modified=True,
+            )
 
-    def _extract_point(self, value: Any) -> tuple[float | None, float | None]:
-        # NSValue-backed CGPoint often stringifies like: "x, y" or "{{x, y}, ...}".
-        # Try attribute access first, then string parsing fallback.
-        for x_attr, y_attr in (("x", "y"), ("X", "Y")):
-            x = getattr(value, x_attr, None)
-            y = getattr(value, y_attr, None)
-            if isinstance(x, (int, float)) and isinstance(y, (int, float)):
-                return float(x), float(y)
-
+    def _mutate(
+        self,
+        operation: Callable[[], Any] | None = None,
+        *,
+        verify: Callable[[], bool] | None = None,
+        prepare: Callable[[tuple[int, Any]], Callable[[], Any]] | None = None,
+        uncertain_code: str = "ax_result_uncertain",
+    ) -> ActionOutcome:
+        before = self._focus_state()
+        if self._sequence_focus is not None and not self._same_focus(self._sequence_focus, before):
+            raise ActionExecutionError("Focus changed between actions.", code="focus_changed")
+        if prepare is not None:
+            operation = prepare(before)
+            if not self._same_focus(before, self._focus_state()):
+                raise ActionExecutionError("Focus changed before dispatch.", code="focus_changed")
+        assert operation is not None
+        self._sequence_focus = before
+        pending: ActionExecutionError | None = None
         try:
-            text = str(value)
-            nums = self._extract_numbers(text)
-            if len(nums) >= 2:
-                return nums[0], nums[1]
-        except Exception:
-            pass
-
-        return None, None
-
-    def _extract_size(self, value: Any) -> tuple[float | None, float | None]:
-        for w_attr, h_attr in (("width", "height"), ("Width", "Height")):
-            w = getattr(value, w_attr, None)
-            h = getattr(value, h_attr, None)
-            if isinstance(w, (int, float)) and isinstance(h, (int, float)):
-                return float(w), float(h)
-
-        try:
-            text = str(value)
-            nums = self._extract_numbers(text)
-            if len(nums) >= 2:
-                return nums[0], nums[1]
-        except Exception:
-            pass
-
-        return None, None
-
-    def _extract_numbers(self, text: str) -> list[float]:
-        token = ""
-        out: list[float] = []
-        for ch in text:
-            if ch.isdigit() or ch in ".-":
-                token += ch
-            else:
-                if token and token not in {"-", ".", "-."}:
-                    with contextlib.suppress(ValueError):
-                        out.append(float(token))
-                token = ""
-        if token and token not in {"-", ".", "-."}:
-            with contextlib.suppress(ValueError):
-                out.append(float(token))
-        return out
-
-    def _sleep_action_delay(self) -> None:
-        if self.config.action_delay_seconds > 0:
+            result = operation()
+            if result is not None:
+                self._check_error(result)
+        except (ActionExecutionError, ObjCError, TimeoutError) as exc:
+            code = exc.code if isinstance(exc, ActionExecutionError) else uncertain_code
+            pending = ActionExecutionError(
+                f"Action result is uncertain ({code}); it may have modified the app. Do not retry.",
+                code=code,
+                verification_status="unverified",
+                may_have_modified=True,
+            )
+        if self.config.action_delay_seconds:
             time.sleep(self.config.action_delay_seconds)
+        self._check_focus_after(before)
+        if pending is not None:
+            raise pending
+        if verify is not None:
+            verification_error = None
+            try:
+                verified = verify()
+            except (ActionExecutionError, ObjCError, TimeoutError) as exc:
+                verification_error = ActionExecutionError(
+                    "Cannot read back the modified value. Do not retry.",
+                    code="verification_unavailable",
+                    verification_status="unverified",
+                    may_have_modified=True,
+                )
+                verification_error.__cause__ = exc
+            self._check_focus_after(before)
+            if verification_error is not None:
+                raise verification_error
+            if not verified:
+                raise ActionExecutionError(
+                    "Read-back differs from the requested value. Do not retry.",
+                    code="verification_failed",
+                    verification_status="failed",
+                    may_have_modified=True,
+                )
+            return ActionOutcome(verification_status="verified")
+        return ActionOutcome(verification_status="unverified")
+
+    def _read_attr(self, element: Any, attribute: str, *, optional: bool = False) -> Any:
+        return self._value(
+            self._query(AXUIElementCopyAttributeValue, element, attribute, None), optional=optional
+        )
+
+    def _actions(self, element: Any) -> list[str]:
+        return list(
+            self._value(self._query(AXUIElementCopyActionNames, element, None), optional=True) or []
+        )
+
+    def _value_settable(self, element: Any) -> bool:
+        return bool(
+            self._value(
+                self._query(AXUIElementIsAttributeSettable, element, "AXValue", None), optional=True
+            )
+        )
+
+    @staticmethod
+    def _query(function: Callable[..., Any], *args: Any) -> Any:
+        try:
+            return function(*args)
+        except (ObjCError, TimeoutError) as exc:
+            raise ActionExecutionError(
+                "The accessibility query failed.", code="ax_query_failed"
+            ) from exc
+
+    def _value(self, raw: tuple[int, Any], *, optional: bool = False) -> Any:
+        error, value = raw
+        if optional and error in _OPTIONAL_ERRORS:
+            return None
+        self._check_error(error)
+        return value
+
+    @staticmethod
+    def _check_error(error: int) -> None:
+        if error:
+            code = "ax_timeout" if error == -25204 else "ax_error"
+            if error == -25202:
+                code = "element_stale"
+            raise ActionExecutionError(f"Accessibility API returned {error}.", code=code)
