@@ -1,34 +1,48 @@
-# CONTRIBUTING.md — C5-REAL DIRECTIVES
+# Contributing to Mac Maestro
 
-**Reality Level: C5-REAL**
+Use Python 3.11 or later. CI covers macOS on Python 3.11 with the minimum MCP SDK and Python 3.14 with the newest compatible 1.x SDK.
 
-*MacMaestro* operates as a sovereign entity on macOS. Development focuses on safety, determinism, and observable execution.
+## Reproduce the isolated checks
 
-## 01 · Axioms of Interaction
-
-1. **Zero Black-Box Magic**: Every UI interaction must yield a deterministic trace.
-2. **Safety Membrane First**: Never bypass the `SafetyPolicy` implicitly. Destructive actions demand explicit clearance.
-3. **Semantic Over Coordinate**: Coordinates mutate; semantic roles persist. AX data is the only source of truth.
-
-## 02 · Forging Substrate
-
-```bash
-git clone https://github.com/borjamoskv/mac-maestro.git
-cd mac-maestro
-
-# Install strictly in editable mode with dev payloads
-pip install -e ".[dev,mcp]"
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e '.[dev,macos]' build
+python -m pip check
+ruff check .
+python -m pytest -q -rs --tb=short
 ```
 
-## 03 · Pull Request Sentinel
+The normal suite uses doubles and a real MCP client over stdio. Do not start user apps or request desktop permissions for these checks. Install the macOS extra on a Mac to avoid skipping the simulated AX coverage.
 
-- **Test Coverage**: Bug fixes or features lacking coverage will be rejected.
-- **Trace Continuity**: New execution loops must yield structured data to `RunTrace`.
-- **Documentation Parity**: API changes require immediate `README.md` and docstring updates.
-- **Linting Compliance**: Execute `ruff check .` before submission.
+## Check the distribution
 
-## 04 · Architecture Epistemology
+Build from a clean checkout. Use a fresh virtual environment outside the source tree to exercise the installed console script.
 
-MacMaestro treats macOS as a high-entropy, chaotic environment. Assume windows move, elements vanish, and focus is stolen.
-- **Do not use `time.sleep()` blocks** for state propagation.
-- **Enforce retry mechanics** or explicit wait conditions via `MaestroWorkflow`.
+```sh
+python -m build
+envdir="$(mktemp -d)"
+python -m venv "$envdir/venv"
+py="$envdir/venv/bin/python"
+"$py" -m pip install dist/*.whl
+"$py" -m pip check
+"$py" -I tests/check_distribution.py dist
+for example in examples/*.py; do "$py" -I "$example"; done
+```
+
+The archive check compares packaged Python, Swift and typing resources with the checkout and rejects backup files, source symlinks and unexpected paths.
+
+## Opt-in native checks
+
+Only use these commands in a local macOS session with existing permissions and permission to launch a private test panel. Stop if the foreground application or window changes. Do not enable foreground input. Run the tests one at a time.
+
+```sh
+MAC_MAESTRO_NATIVE_TESTS=1 python -m pytest -q -x -rs tests/test_native_background.py tests/test_visual.py
+MAC_MAESTRO_NATIVE_TESTS=1 python -I tests/benchmark_native.py
+```
+
+Run the benchmark from the environment containing the installed package and the macOS extra. It uses a fresh helper directory, one panel and the installed MCP executable. A blocked or skipped native check leaves native coverage unverified. Keep the PR in draft until both real paths pass.
+
+## Pull requests
+
+Use Conventional Commits. Include a regression for each bug, a successful example for each new behavior and updated documentation for interface changes. Describe the affected versions, test results and outstanding limitations. Exclude private screenshots, source paths from other projects and raw UI traces.

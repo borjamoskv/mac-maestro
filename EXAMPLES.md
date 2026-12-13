@@ -1,53 +1,79 @@
-# Targeted background operations
+# Examples
 
-Use an already-running app you intend to modify. Inspect its snapshot first and
-choose unique selectors from the reported attributes. These examples use a fixture
-bundle; replace it with the intended application.
+## Preview a click without touching the desktop
+
+This Python example uses a fake button. A dry run resolves the selector and records a trace. The second run records one call in memory.
 
 ```python
-from mac_maestro import ClickAction, ElementSelector, MacMaestro, TypeAction
-from mac_maestro.backends.ax import AXBackend
+from mac_maestro import AXNodeSnapshot, ClickAction, MacMaestro
+from mac_maestro.backends.mock import MockBackend
 
-backend = AXBackend()
-maestro = MacMaestro("test.macmaestro.fixture", backend=backend)
-snapshot = backend.snapshot(maestro.bundle_id)
-print(snapshot.model_dump_json(indent=2))
-
-trace = maestro.run([
-    TypeAction(
-        target=ElementSelector(role="AXTextField", title="Name"),
-        text="Example",
-        clear_first=True,
-    ),
-])
-print(trace.model_dump_json(indent=2))
-assert trace.ok and trace.verification_status == "verified"
-
-# AX acceptance is reported separately from the application-level outcome.
-trace = maestro.run([ClickAction(role="AXButton", title="Save")])
-print(trace.model_dump_json(indent=2))
+root = AXNodeSnapshot(element_id="new", role="AXButton", title="New Document")
+backend = MockBackend(root)
+app = MacMaestro("test.macmaestro.document", backend=backend)
+actions = [ClickAction(role="AXButton", title="New Document")]
+preview = app.run(actions, dry_run=True)
+assert preview.ok and not backend.executed
+result = app.run(actions)
+assert result.ok and backend.executed == [{"kind": "click", "element_id": "new"}]
 ```
 
-The Python `TypeAction` default is append (`clear_first=False`). The MCP tool retains
-its existing replacement default (`clear_first=True`). Both compute the final text
-and set `AXValue` once; neither clears first with a separate operation.
+[Text entry](examples/demo_textedit.py), [music controls](examples/music_control.py) and [selector preview](examples/textedit_ax.py) use simulated controls by default. Only `python examples/textedit_ax.py --inspect` reads a live TextEdit window. It needs an already running instance and existing Accessibility permission. It does not open a document or write text.
 
-MCP arguments for a targeted write:
+## Verify an MCP click
+
+Start by calling `get_ui_snapshot` with the intended app's bundle ID. Select the button and a separate, readable value in the same window. These are illustrative arguments for an app that exposes an Increment button and a count label. The actual private test panel is managed by `run_background_self_test`.
 
 ```json
 {
-  "bundle_id": "test.macmaestro.fixture",
+  "bundle_id": "test.macmaestro.counter",
+  "role": "AXButton",
+  "title": "Increment",
+  "verify": {
+    "target": {"role": "AXStaticText", "description": "Fixture count"},
+    "from_value": "0",
+    "to_value": "1",
+    "timeout_ms": 2000
+  }
+}
+```
+
+Pass these arguments to `click_element`. The two values must be different strings. A mismatched starting value stops the click. A delayed update leads to further reads of the original window. A timeout after dispatch means you should inspect the state before deciding what to do next.
+
+## Use OCR when the button is missing from the AX tree
+
+1. Call `get_visual_snapshot` with the bundle ID. If the result is `choose_window`, repeat with the intended `window_id`.
+2. Find exactly one matching label in `text`. For a region, use its center at `x + width / 2` and `y + height / 2`. Both coordinates are normalized from the top left. Inspect the PNG if the location is uncertain.
+3. Pass the snapshot ID, the computed point and optionally the same `verify` condition to `click_visual_target`. These sample coordinates are illustrative.
+
+```json
+{
+  "snapshot_id": "<ID from this server>",
+  "x": 0.30,
+  "y": 0.56,
+  "method": "accessibility",
+  "verify": {
+    "target": {"description": "Fixture count"},
+    "from_value": "0",
+    "to_value": "1"
+  }
+}
+```
+
+The observation requires a readable AX value, even if the click location came from OCR. When no such value exists, omit `verify` and inspect the app separately. A difference between images alone cannot establish what the action accomplished.
+
+## Replace text in one field
+
+For MCP `type_in_app`, select one editable element and set `clear_first` explicitly.
+
+```json
+{
+  "bundle_id": "test.macmaestro.counter",
   "role": "AXTextField",
-  "title": "Name",
+  "description": "Fixture value",
   "text": "Example",
   "clear_first": true
 }
 ```
 
-At least one of `role`, `title`, or `description` is required, and it must uniquely
-identify the target. An empty selector or an uneditable target is rejected.
-
-For a read-only selection preview, use `maestro.run(actions, dry_run=True)`. The
-preview resolves selectors but does not promise that the later action will succeed.
-Raw keys, hover, double click, right click, and scroll are unavailable in this strict
-backend. See [README.md](README.md) for error and verification semantics.
+Python `TypeAction` defaults to appending. The MCP default is replacement. Both compute the final value before one AX assignment and check it by reading the field back. A successful read-back confirms the field value. Saving still requires its own verification.
