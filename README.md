@@ -89,6 +89,19 @@ For a custom toolbar, canvas or missing label, call `get_visual_snapshot`. If it
 
 Direct visual input requires both `MAC_MAESTRO_ALLOW_FOREGROUND_CLICK=1` at server startup and `method: "foreground"` in the call. The exact window must already be focused and the point exposed. The server never activates it. Keep this option disabled for background work.
 
+## Compare saved runs
+
+Save two click results as JSON using the MCP client's `structuredContent`, or export Python runs with `RunTrace.to_json()` or `to_ndjson()`. Compare them locally without opening a window or repeating the action.
+
+```sh
+mac-maestro-diff before.json after.ndjson
+mac-maestro-diff --require-verified before.json after.ndjson
+```
+
+The JSON report lists the outcome of each run and the differences. Exit code `0` means the comparison passed, `1` means a material difference or an unmet verification requirement, and `2` means the input could not be read or validated. **Two identical failures can match.** Use `--require-verified` when both runs must have succeeded with a verified result.
+
+The report omits control labels, text values and raw errors. Keep the original traces private. See the [offline example](EXAMPLES.md#compare-saved-runs) and [comparison rules](docs/TECHNICAL_SPEC.md#trace-comparison).
+
 ## Limits and privacy
 
 - The target app can bring itself forward. Mac Maestro checks the foreground process and window around mutations and stops on a detected change. Changes between observations can go unnoticed.

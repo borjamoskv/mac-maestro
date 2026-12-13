@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import subprocess
 import sys
 import tarfile
 import tomllib
@@ -9,6 +10,7 @@ import zipfile
 from importlib.metadata import version
 from importlib.resources import files
 from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -46,6 +48,28 @@ def check_archives(folder: Path) -> None:
             assert files("mac_maestro").joinpath(rel).read_bytes() == expected, rel
 
 
+def check_trace_diff() -> None:
+    with TemporaryDirectory() as directory:
+        before, after = Path(directory) / "before.json", Path(directory) / "after.ndjson"
+        trace = mac_maestro.RunTrace(
+            ok=True, verification_status="verified", may_have_modified=True
+        )
+        before.write_text(trace.to_json(), encoding="utf-8")
+        command = [Path(sys.executable).with_name("mac-maestro-diff"), before, after]
+        for expected in (0, 1, 2):
+            after.write_text(trace.to_ndjson() if expected != 2 else "{", encoding="utf-8")
+            run = subprocess.run(command, capture_output=True, timeout=30, cwd=directory)
+            assert run.returncode == expected, run.stderr
+            if expected == 2:
+                assert not run.stdout and b"Invalid or incomplete" in run.stderr
+            else:
+                result = json.loads(run.stdout)
+                assert result["ok"] is (expected == 0)
+                assert result["after"]["verification_status"] == trace.verification_status
+                trace.verification_status = "unverified"
+        print("PASS mac-maestro-diff, JSON/NDJSON, exit codes 0/1/2")
+
+
 async def check_stdio() -> None:
     assert not Path(mac_maestro.__file__).resolve().is_relative_to(PACKAGE)
     assert version("mac-maestro") == EXPECTED
@@ -74,4 +98,5 @@ async def check_stdio() -> None:
 
 if __name__ == "__main__":
     check_archives(Path(sys.argv[1]))
+    check_trace_diff()
     asyncio.run(check_stdio())

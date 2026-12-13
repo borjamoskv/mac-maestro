@@ -10,6 +10,9 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import ImageContent
 
+from mac_maestro.replay import TraceDiffEngine
+from mac_maestro.trace_diff import read_trace
+
 pytest.importorskip("ApplicationServices")
 
 
@@ -365,6 +368,9 @@ def test_click_verification_validates_preconditions_and_serializes_mutations_ove
             assert success["verification"]["reads"] == 2
             assert success["verification"]["duration_ms"] > 0
             assert success["may_have_modified"]
+            semantic = read_trace(json.dumps(success))
+            assert semantic.verification_status == "verified"
+            assert semantic.events[-1].payload["verification_status"] == "unverified"
 
             snapshot = await session.call_tool(
                 "get_visual_snapshot", {"bundle_id": "test.fixture", "window_id": 21}
@@ -381,6 +387,9 @@ def test_click_verification_validates_preconditions_and_serializes_mutations_ove
             assert (
                 not result.isError and result.structuredContent["verification_status"] == "verified"
             )
+            visual = read_trace(result.model_dump_json(by_alias=True))
+            assert visual.method == "accessibility" and visual.verification.reads == 2
+            assert visual.verification_status == "verified"
 
             pending = asyncio.create_task(click(from_value="2", to_value="10", timeout_ms=900))
             async with asyncio.timeout(4):
@@ -408,6 +417,14 @@ def test_click_verification_validates_preconditions_and_serializes_mutations_ove
             assert timeout["verification_status"] == "unverified"
             assert timeout["may_have_modified"]
             assert timeout["verification"]["reads"] > 2
+            diff = TraceDiffEngine().compare(semantic, read_trace(json.dumps(timeout)))
+            assert not diff.ok
+            assert {finding.code for finding in diff.findings} == {
+                "ok_mismatch",
+                "verification_status_mismatch",
+                "error_code_mismatch",
+                "error_mismatch",
+            }
             assert (await click(from_value="3", to_value="4"))["ok"]
 
     asyncio.run(scenario())

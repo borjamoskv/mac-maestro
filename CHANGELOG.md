@@ -12,6 +12,8 @@
 - Exercise text, AXPress, window capture and OCR in a private nonactivating test panel. Support cancellation and local diagnostic reports.
 - Require explicit, unique AX targets. Writes use AXValue with read-back. Keep legacy raw input tools discoverable and return `unsupported_in_background` on the strict backend.
 - Preserve the original action uncertainty and error codes across workflow waits and failed verification.
+- Compare saved JSON, NDJSON and MCP click results offline with `mac-maestro-diff`. Detect changes in verification, possible writes, target identity and candidate rankings. Use `--require-verified` to require two successful verified runs.
+- Round-trip ranked candidates in NDJSON, check the event count on import and recover older rankings from `emit_candidates` events when available.
 
 ### Upgrading from 0.2.1
 

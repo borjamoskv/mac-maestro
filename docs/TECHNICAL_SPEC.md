@@ -40,6 +40,18 @@ ScreenCaptureKit selects one window, scales its longest side to at most 1,600 pi
 
 Window-relative coordinates are in [0, 1) from the top left. The service keeps at most 16 snapshot references for 60 seconds each, retaining the window and image digest. Before dispatch it checks the current window and compares a newly captured PNG. AX hit testing is scoped to the process. A covering window from the same app stops the click. When a different app covers the point, only the AX route is eligible. Direct input requires the startup option, an explicit request and an already focused, exposed target. No global input fallback is attempted.
 
+## Trace comparison
+
+`mac-maestro-diff` reads two UTF-8 files locally. The command never calls `MacMaestro.run` or `ReplayEngine.replay`. Python callers can use `read_trace(text)` from `mac_maestro.trace_diff` and `TraceDiffEngine().compare(before, after, require_verified=True)` from `mac_maestro.replay`.
+
+- Inputs can be `RunTrace` JSON or NDJSON, an MCP click's `structuredContent`, a tool result containing that object, or a `mac-maestro.moskvbot.trace.v1` envelope. For an envelope, the reader checks the payload hash and compares the embedded trace. The hash checks consistency only. It cannot identify the writer.
+- NDJSON contains a `trace_start` header with run metadata, candidates and an event count, followed by one object per event and a `trace_end` footer. The footer must agree with the header. Legacy files lack a count, so a missing middle event may go undetected. The reader recovers older rankings when `emit_candidates` events contain them.
+- Both the overall outcome and individual events matter. A verified click can have an unverified dispatch event followed by a successful top-level check. A dry run and a dispatch differ even if both resolved the same selector. Read counts and timing differences do not affect the result.
+- Comparison uses action order, kind, recorded arguments, role, subrole, title, description, element path and ranked candidates. For IDs of the form `bundle:generation:root/0/1`, it ignores the generation only if both runs contain a snapshot of that bundle. Mutable field values and focus flags are excluded. A confidence difference of at least 0.05 is low severity and at least 0.20 is high.
+- Exit code `0` allows only absent or low-severity differences. Code `1` signals a material difference. With `--require-verified`, either run being a preview, failing or lacking a verified outcome also returns `1`. Code `2` signals a usage or input error.
+
+The CLI reports static messages and outcome summaries. It prints selected action error codes such as `verification_timeout` and substitutes `other` for unfamiliar codes. Keep the source files and raw Python findings private. A comparison can only cover recorded evidence. A compact visual result usually has no control identity (`has_match_identity: false`), and a typing event records length without the submitted text. Even a verified comparison cannot establish that two such targets or strings were identical.
+
 ## Diagnostics
 
 `get_runtime_status` reports process identity, permissions, focus observability, the active diagnostic job and local recovery guidance. The source fingerprint covers packaged Python and Swift files. A mismatch or missing startup fingerprint blocks the self-test until a reliable new server instance is started.

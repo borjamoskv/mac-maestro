@@ -33,7 +33,7 @@ py="$envdir/venv/bin/python"
 for example in examples/*.py; do "$py" -I "$example"; done
 ```
 
-The archive check compares packaged Python, Swift and typing resources with the checkout and rejects backup files, source symlinks and unexpected paths.
+The archive check compares packaged Python, Swift and typing resources with the checkout and rejects backup files, source symlinks and unexpected paths. It runs both installed console scripts, checks the three exit codes of `mac-maestro-diff` and verifies the MCP tool catalog over stdio.
 
 ## Opt-in native checks
 

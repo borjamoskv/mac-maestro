@@ -66,6 +66,7 @@ dev = [
 
 [project.scripts]
 mac-maestro-mcp = "mac_maestro.mcp_server:main"
+mac-maestro-diff = "mac_maestro.trace_diff:main"
 
 [tool.ruff]
 line-length = 100
