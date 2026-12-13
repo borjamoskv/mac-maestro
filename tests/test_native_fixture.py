@@ -170,3 +170,13 @@ def test_cleanup_refuses_changed_process_identity(running_fixture, mismatch):
     assert exc.value.code == "fixture_identity_failed"
     assert state["terminate_calls"] == 0
     assert fixture.app.exists()
+
+
+def test_benchmark_keeps_first_measurement_out_of_warm_percentiles():
+    from benchmark_native import summarize
+
+    rows = [{"ocr": 1000}] + [{"ocr": value} for value in range(1, 21)]
+    result = summarize(rows)
+    assert result["first_ms"] == {"ocr": 1000}
+    assert result["warm_ms"] == {"ocr": {"p50": 10, "p95": 19}}
+    assert result["warm_samples"] == 20

@@ -5,7 +5,6 @@ import os
 import sys
 from importlib.resources import files
 from pathlib import Path
-from uuid import uuid4
 
 import pytest
 
@@ -226,22 +225,33 @@ def test_native_helper_opens_the_window_server_connection_before_capturing():
     sys.platform != "darwin" or os.environ.get("MAC_MAESTRO_NATIVE_TESTS") != "1",
     reason="Set MAC_MAESTRO_NATIVE_TESTS=1 on macOS to capture the isolated native fixture.",
 )
-def test_native_snapshot_captures_and_reads_the_fixture_window(tmp_path):
-    from mac_maestro.native_fixture import NativeFixture
+def test_native_snapshot_ocr_and_visual_press_preserve_focus():
+    from mac_maestro.mcp_server import create_runtime, create_visual_service
 
     async def scenario():
-        fixture = NativeFixture(tmp_path, uuid4().hex)
-        service = visual.VisualService()
+        runtime = create_runtime()
+        service = create_visual_service()
         try:
-            await fixture.prepare()
-            await fixture.launch()
-            payload, image = await service.snapshot(fixture.bundle_id)
-            assert payload["status"] == "captured", payload
-            assert image is not None and image.startswith(b"\x89PNG")
-            assert any("Increment" in region["text"] for region in payload["text"]), payload
+            job = runtime.start(visual=service)
+            await runtime.task
+            report = runtime.result(job["run_id"])
+            if report["status"] == "blocked":
+                pytest.skip(f"Missing native prerequisites: {report['errors']}")
+            assert report["status"] == "passed", report["errors"]
+            assert report["cleanup"]["status"] == "passed"
+            assert {check["check"] for check in report["checks"] if check["passed"]} >= {
+                "fixture_window_png",
+                "fixture_increment_ocr",
+                "visual_counter_0_to_1",
+                "focus_launch",
+                "focus_visual_click",
+                "focus_cleanup",
+                "focus_final_checks",
+            }
+            assert report["visual"]["timings_ms"]["ocr"] > 0
         finally:
             service.close()
-            await fixture.cleanup()
+            await runtime.close()
 
     asyncio.run(scenario())
 
@@ -294,3 +304,22 @@ def test_native_helper_is_compiled_once_across_server_instances(tmp_path, monkey
     assert len(builds) == 1
     assert "SCScreenshotManager" in builds[0]
     assert list(first.parent.iterdir()) == [first]
+
+
+@pytest.mark.parametrize(("recognize", "limit"), [(True, 30), (False, 12)])
+def test_visual_timeout_is_distinct_from_an_invalid_frame(monkeypatch, recognize, limit):
+    capture = visual._SwiftCapture()
+
+    async def prepare():
+        return Path("/fake/VisualCapture")
+
+    async def timeout_capture(*args, timeout):
+        assert timeout == limit
+        raise TimeoutError
+
+    monkeypatch.setattr(capture, "_prepare", prepare)
+    monkeypatch.setattr(capture, "_run", timeout_capture)
+    with pytest.raises(MacMaestroError) as failure:
+        asyncio.run(capture.capture(WINDOW, recognize_text=recognize))
+    assert failure.value.code == "visual_capture_timeout"
+    assert not failure.value.may_have_modified

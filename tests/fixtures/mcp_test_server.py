@@ -16,6 +16,7 @@ from _self_test_harness import FakeFixture
 from mac_maestro import mcp_server
 from mac_maestro.diagnostics import RuntimeServices
 from mac_maestro.errors import MacMaestroError
+from mac_maestro.verification import ClickVerification
 
 source = Path(__file__).resolve().parents[2] / "src"
 assert Path(mcp_server.__file__).resolve().is_relative_to(source)
@@ -56,6 +57,7 @@ class FakeVisualService:
         method: Literal["accessibility", "foreground"] = "accessibility",
         *,
         guard_mutation: Callable[[], None],
+        verification: ClickVerification | None = None,
     ) -> dict[str, Any]:
         guard_mutation()
         if snapshot_id != self.snapshot_id:
@@ -64,6 +66,10 @@ class FakeVisualService:
             raise MacMaestroError(
                 "Foreground clicks are disabled.", code="unsupported_in_background"
             )
+        if verification is not None:
+            verification.bind(lambda: harness.nodes["counter"]["AXValue"])
+            harness.press("button", "AXPress")
+        self.snapshot_id = None
         return {
             "ok": True,
             "method": method,
@@ -76,7 +82,9 @@ class FakeVisualService:
         self.snapshot_id = None
 
 
-def get_maestro(bundle_id):
+def get_maestro(bundle_id, *, verification=None):
+    harness.backend._verification = verification
+    harness.nodes["button"]["AXWindow"] = "window"
     harness.write_error = 0
     harness.press_error = 0
     harness.mismatch = False

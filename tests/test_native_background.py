@@ -28,6 +28,15 @@ def test_native_field_button_and_foreground_are_preserved():
                 )
             assert report["status"] == "passed", report
             assert report["cleanup"]["status"] == "passed"
+            assert {c["check"] for c in report["checks"] if c["passed"]} >= {
+                "write_readback",
+                "counter_0_to_1",
+                "focus_launch",
+                "focus_write",
+                "focus_click",
+                "focus_cleanup",
+                "focus_final_checks",
+            }
         finally:
             await runtime.close()
 

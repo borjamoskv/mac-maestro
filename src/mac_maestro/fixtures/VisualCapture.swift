@@ -21,6 +21,7 @@ struct WindowImage: Encodable {
     let text: [TextRegion]
     let window_bounds: [CGFloat]
     let ocr_available: Bool
+    let timings_ms: [String: Double]
 }
 
 struct CaptureFailure: Encodable {
@@ -105,6 +106,7 @@ enum VisualCapture {
         guard CGPreflightScreenCaptureAccess() else { fail(.permission) }
         // Windows on other Spaces are listed only when off-screen windows are included; the
         // Python side decides which of them may be captured and never clicks them.
+        let start = ProcessInfo.processInfo.systemUptime
         guard let content = try? await SCShareableContent.excludingDesktopWindows(
             true, onScreenWindowsOnly: false
         ) else { fail(CGPreflightScreenCaptureAccess() ? .capture : .permission) }
@@ -141,6 +143,7 @@ enum VisualCapture {
               let png = pngData(for: image) else {
             fail(CGPreflightScreenCaptureAccess() ? .capture : .permission)
         }
+        let captured = ProcessInfo.processInfo.systemUptime
         let text = args[1] == "capture" ? try? recognizeText(in: image) : nil
         emit(WindowImage(
             width: image.width,
@@ -148,7 +151,11 @@ enum VisualCapture {
             png_base64: png.base64EncodedString(),
             text: text ?? [],
             window_bounds: [frame.minX, frame.minY, frame.width, frame.height],
-            ocr_available: text != nil
+            ocr_available: text != nil,
+            timings_ms: [
+                "capture": (captured - start) * 1000,
+                "ocr": (ProcessInfo.processInfo.systemUptime - captured) * 1000
+            ]
         ))
     }
 }

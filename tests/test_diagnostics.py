@@ -807,3 +807,20 @@ def test_counter_can_update_one_read_later_without_a_second_click(setup):
         assert [call[0] for call in harness.calls] == ["write", "press"]
 
     asyncio.run(scenario())
+
+
+def test_status_gives_recovery_steps_without_requesting_permissions(setup, monkeypatch):
+    runtime, harness = setup
+    harness.trusted = False
+    runtime.fingerprint = lambda: {"sha256": "new"}
+    monkeypatch.setattr(runtime, "screen_recording_available", lambda: False)
+    monkeypatch.setattr("mac_maestro.diagnostics.shutil.which", lambda name: None)
+    status = runtime.capabilities(None, foreground=False)
+    assert {hint["code"] for hint in status["guidance"]} == {
+        "accessibility_denied",
+        "screen_recording_required",
+        "compiler_unavailable",
+        "source_changed",
+    }
+    assert harness.prompts == [{"AXTrustedCheckOptionPrompt": False}]
+    assert not harness.calls and not status["visual"]["foreground_click_enabled"]

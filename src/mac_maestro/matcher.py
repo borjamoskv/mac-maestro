@@ -141,7 +141,9 @@ def find_all_matches(
     return candidates
 
 
-def find_exact_match(root: AXNodeSnapshot, selector: ElementSelector) -> ElementMatch:
+def find_exact_match(
+    root: AXNodeSnapshot, selector: ElementSelector, *, observation: bool = False
+) -> ElementMatch:
     """Require every supplied selector field and reject incomplete search coverage."""
     nodes = walk_nodes(root)
     if any(node.truncated for node in nodes):
@@ -151,7 +153,8 @@ def find_exact_match(root: AXNodeSnapshot, selector: ElementSelector) -> Element
     fields = ("role", "subrole", "title", "description", "value")
     candidates = []
     for node in nodes:
-        if not node.enabled or not node.visible:
+        # Read-only labels need not advertise AXEnabled or any action.
+        if not node.visible or (not observation and not node.enabled):
             continue
         if any(
             getattr(selector, field) is not None

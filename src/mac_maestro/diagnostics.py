@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import os
+import shutil
 import tempfile
 import uuid
 from collections.abc import Callable
@@ -155,6 +156,38 @@ class RuntimeServices:
                     "error_code": exc.code,
                 }
         return result
+
+    def capabilities(self, bundle_id: str | None, *, foreground: bool) -> dict[str, Any]:
+        state = self.status(bundle_id)
+        recording = self.screen_recording_available()
+        state["visual"] = {
+            "foreground_click_enabled": foreground,
+            "screen_recording_available": recording,
+            "xcrun_available": shutil.which("xcrun") is not None,
+        }
+        advice = {
+            "source_changed": "Reconnect the MCP server to load the updated source.",
+            "source_unavailable": "Check the installation and reconnect the MCP server.",
+            "backend_unavailable": "Install the macos extra in the server's Python environment.",
+            "accessibility_denied": "Check Accessibility for the host running this server.",
+            "focus_unavailable": "An observable foreground application and window are required.",
+            "focus_changed": "Wait for focus to stabilize and inspect the running server again.",
+            "target_process_unavailable": "Check that exactly one target instance is running.",
+            "screen_recording_required": "Check Screen Recording for the host before using OCR.",
+            "compiler_unavailable": "Swift command line tools are required for native helpers.",
+        }
+        codes = [
+            state.get(section, {}).get("error_code")
+            for section in ("source", "accessibility", "focus", "target")
+        ]
+        if not recording:
+            codes.append("screen_recording_required")
+        if not state["visual"]["xcrun_available"]:
+            codes.append("compiler_unavailable")
+        state["guidance"] = [
+            {"code": code, "action": advice[code]} for code in codes if code in advice
+        ]
+        return state
 
     def start(self, *, visual: VisualService | None = None) -> dict[str, Any]:
         if self.closed:
@@ -448,6 +481,7 @@ class RuntimeServices:
             "width": frame["width"],
             "height": frame["height"],
             "ocr_target": None,
+            "timings_ms": frame.get("timings_ms", {}),
         }
         run.report["visual"] = evidence
         run.report["checks"].append({"check": "fixture_window_png", "passed": True})
@@ -572,7 +606,15 @@ class RuntimeServices:
             try:
                 async with asyncio.timeout(8):
                     if fixture is not None:
-                        await fixture.cleanup()
+                        try:
+                            if monitor is not None and initial is not None:
+                                self._check_focus(run, monitor, initial)
+                        except MacMaestroError as exc:
+                            self._error(run, exc.code)
+                            if outcome == "passed":
+                                outcome = "failed"
+                        finally:
+                            await fixture.cleanup()
                     run.report["cleanup"] = {"status": "passed"}
                     run.report["phase"] = "final_checks"
                     if monitor is not None and initial is not None:

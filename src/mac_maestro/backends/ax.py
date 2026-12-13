@@ -27,6 +27,7 @@ from CoreFoundation import CFEqual, CFRunLoopRunInMode, kCFRunLoopDefaultMode
 from objc import error as ObjCError
 
 from ..errors import ActionExecutionError
+from ..matcher import find_exact_match
 from ..models import (
     ActionOutcome,
     AXNodeSnapshot,
@@ -38,6 +39,7 @@ from ..models import (
     UIAction,
 )
 from ..safety import SafetyPolicy
+from ..verification import ClickVerification
 
 kAXTrustedCheckOptionPrompt = "AXTrustedCheckOptionPrompt"
 # Unsupported attributes/actions, unimplemented capabilities, or absent values.
@@ -79,7 +81,13 @@ class AXBackend:
 
     requires_exact_selectors = True
 
-    def __init__(self, config: AXBackendConfig | None = None) -> None:
+    def __init__(
+        self,
+        config: AXBackendConfig | None = None,
+        *,
+        verification: ClickVerification | None = None,
+    ) -> None:
+        self._verification = verification
         self.config = config or AXBackendConfig()
         self._element_cache: dict[str, Any] = {}
         self._bundle_id: str | None = None
@@ -131,7 +139,69 @@ class AXBackend:
         element = self._validated_element(match)
         if "AXPress" not in self._actions(element):
             self._unsupported("AXPress is not advertised by this element")
-        return self._mutate(lambda: AXUIElementPerformAction(element, "AXPress"))
+        if self._verification is None:
+            return self._mutate(lambda: AXUIElementPerformAction(element, "AXPress"))
+
+        def prepare(focus: tuple[int, Any]) -> Callable[[], int]:
+            assert self._bundle_id is not None and self._pid is not None
+            window = self._read_attr(element, "AXWindow", optional=True)
+            self._bind_verification(self._bundle_id, self._pid, window, focus)
+            self._validated_element(match)
+            return lambda: AXUIElementPerformAction(element, "AXPress")
+
+        return self._mutate(prepare=prepare)
+
+    def _bind_verification(
+        self, bundle_id: str, pid: int, window: Any, focus: tuple[int, Any]
+    ) -> None:
+        check = self._verification
+        if check is None:
+            return
+        if window is None:
+            raise ActionExecutionError("Missing target window.", code="verification_unavailable")
+
+        # Keep the action's element cache intact. A new search on each read also
+        # detects selectors that became ambiguous while the application updated.
+        observer = AXBackend(self.config)
+        original: Any = None
+
+        def read() -> str:
+            nonlocal original
+            if not self._same_focus(focus, self._focus_state()):
+                raise ActionExecutionError("Focus changed.", code="focus_changed")
+            try:
+                if self._pid_for_bundle_id(bundle_id) != pid:
+                    raise ActionExecutionError(
+                        "Target process changed.", code="target_process_changed"
+                    )
+                if self._value(self._query(AXUIElementGetPid, window, None)) != pid:
+                    raise ActionExecutionError("Window changed.", code="visual_window_mismatch")
+                observer._element_cache.clear()
+                root = observer._snapshot_element(
+                    element=window, path="root", depth=0, bundle_id=bundle_id
+                )
+                match = find_exact_match(root, check.target, observation=True)
+                node = observer._element_cache[match.element_id]
+                owner = self._read_attr(node, "AXWindow", optional=True)
+                if (
+                    self._value(self._query(AXUIElementGetPid, node, None)) != pid
+                    or (owner is not None and not self._query(CFEqual, window, owner))
+                    or (original is not None and not self._query(CFEqual, node, original))
+                ):
+                    raise ActionExecutionError(
+                        "Observation target changed.", code="verification_unavailable"
+                    )
+                original = node
+                if match.node.value is None:
+                    raise ActionExecutionError(
+                        "AXValue unavailable.", code="verification_unavailable"
+                    )
+                return match.node.value
+            finally:
+                if not self._same_focus(focus, self._focus_state()):
+                    raise ActionExecutionError("Focus changed.", code="focus_changed")
+
+        check.bind(read)
 
     def press_visual_point(
         self,
@@ -175,6 +245,7 @@ class AXBackend:
             policy.validate(ClickAction(role=role, title=title, description=description))
             if description and description.strip():
                 policy.validate(ClickAction(contains_text=description))
+            self._bind_verification(bundle_id, pid, window, _focus)
             before_dispatch()
             return lambda: AXUIElementPerformAction(element, "AXPress")
 
@@ -226,6 +297,7 @@ class AXBackend:
                 ):
                     Quartz.CGEventSetIntegerValueField(event, field, window_id)
                 events.append(event)
+            self._bind_verification(bundle_id, pid, focus[1], focus)
             before_dispatch()
 
             def dispatch() -> None:

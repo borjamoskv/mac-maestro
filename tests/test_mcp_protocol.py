@@ -170,6 +170,12 @@ def test_visual_tools_send_an_image_and_require_a_snapshot_for_clicks(foreground
                 "verification_status": "unverified",
                 "may_have_modified": True,
             }
+            repeated = await session.call_tool("click_visual_target", args)
+            assert repeated.structuredContent["error_code"] == "visual_snapshot_stale"
+            snapshot = await session.call_tool(
+                "get_visual_snapshot", {"bundle_id": "test.fixture", "window_id": chosen}
+            )
+            args["snapshot_id"] = snapshot.structuredContent["snapshot_id"]
             foreground = await session.call_tool(
                 "click_visual_target", {**args, "method": "foreground"}
             )
@@ -305,5 +311,103 @@ def test_cancel_tool_stops_own_job_and_keeps_stdio_server_usable():
                 )
             snapshot = await session.call_tool("get_ui_snapshot", {"bundle_id": "test.fixture"})
             assert not snapshot.isError
+
+    asyncio.run(scenario())
+
+
+def test_click_verification_validates_preconditions_and_serializes_mutations_over_stdio():
+    async def scenario():
+        server = StdioServerParameters(
+            command=sys.executable,
+            args=[str(Path(__file__).parent / "fixtures" / "mcp_test_server.py")],
+        )
+        async with stdio_client(server) as (read, write), ClientSession(read, write) as session:
+            await session.initialize()
+            tools = {t.name: t for t in (await session.list_tools()).tools}
+            for tool in ("click_element", "click_visual_target"):
+                assert "verify" in tools[tool].inputSchema["properties"]
+            base = {"bundle_id": "test.fixture", "title": "Increment"}
+            spec = {
+                "target": {"role": "AXStaticText", "description": "Fixture count"},
+                "from_value": "0",
+                "to_value": "1",
+            }
+
+            async def click(**changes):
+                result = await session.call_tool(
+                    "click_element", {**base, "verify": {**spec, **changes}}
+                )
+                assert json.loads(result.content[0].text) == result.structuredContent
+                assert result.isError is not result.structuredContent["ok"]
+                return result.structuredContent
+
+            for bad in (
+                {"target": {}},
+                {"target": {"title": " "}},
+                {"timeout_ms": True},
+                {"timeout_ms": 0},
+                {"timeout_ms": 10001},
+                {"to_value": "0"},
+                {"from_value": 0},
+                {"target": {"value": "unexpected"}},
+                {"extra": 1},
+            ):
+                rejected = await click(**bad)
+                assert rejected["error_code"] == "invalid_arguments"
+                assert not rejected["may_have_modified"]
+            rejected = await click(from_value="private-expected-value")
+            assert rejected["error_code"] == "precondition_failed"
+            assert "private-expected-value" not in json.dumps(rejected)
+            assert not rejected["may_have_modified"]
+            assert rejected["verification"]["reads"] == 1
+            success = await click()
+            assert success["ok"] and success["verification_status"] == "verified"
+            assert success["verification"]["reads"] == 2
+            assert success["verification"]["duration_ms"] > 0
+            assert success["may_have_modified"]
+
+            snapshot = await session.call_tool(
+                "get_visual_snapshot", {"bundle_id": "test.fixture", "window_id": 21}
+            )
+            result = await session.call_tool(
+                "click_visual_target",
+                {
+                    "snapshot_id": snapshot.structuredContent["snapshot_id"],
+                    "x": 0.1,
+                    "y": 0.2,
+                    "verify": {**spec, "from_value": "1", "to_value": "2"},
+                },
+            )
+            assert (
+                not result.isError and result.structuredContent["verification_status"] == "verified"
+            )
+
+            pending = asyncio.create_task(click(from_value="2", to_value="10", timeout_ms=900))
+            async with asyncio.timeout(4):
+                while True:
+                    state = await session.call_tool(
+                        "get_ui_snapshot", {"bundle_id": "test.fixture"}
+                    )
+                    if state.structuredContent["children"][-1]["value"] == "3":
+                        break
+                    await asyncio.sleep(0.01)
+            for name, args in (
+                ("click_element", base),
+                ("type_in_app", {**base, "text": "blocked"}),
+                ("run_background_self_test", {}),
+                ("click_visual_target", {"snapshot_id": "id", "x": 0, "y": 0}),
+            ):
+                refused = await session.call_tool(name, args)
+                assert (
+                    refused.isError
+                    and refused.structuredContent["error_code"] == "action_in_progress"
+                )
+                assert not refused.structuredContent["may_have_modified"]
+            timeout = await pending
+            assert timeout["error_code"] == "verification_timeout"
+            assert timeout["verification_status"] == "unverified"
+            assert timeout["may_have_modified"]
+            assert timeout["verification"]["reads"] > 2
+            assert (await click(from_value="3", to_value="4"))["ok"]
 
     asyncio.run(scenario())

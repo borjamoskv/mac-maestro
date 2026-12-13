@@ -24,15 +24,18 @@ from mac_maestro import (
 from mac_maestro.diagnostics import PACKAGE_VERSION, RuntimeServices
 from mac_maestro.errors import MacMaestroError
 from mac_maestro.models import RunTrace
+from mac_maestro.verification import VERIFY_SCHEMA, ClickVerification
 from mac_maestro.visual import VisualService
 
 
 # Initialize MacMaestro with default config
 # We don't specify bundle_id here as tools will take it as an argument
-def get_maestro(bundle_id: str) -> MacMaestro:
+def get_maestro(bundle_id: str, *, verification: ClickVerification | None = None) -> MacMaestro:
     from mac_maestro.backends.ax import AXBackend
 
-    return MacMaestro(bundle_id=bundle_id, backend=AXBackend(), min_confidence=0.85)
+    return MacMaestro(
+        bundle_id=bundle_id, backend=AXBackend(verification=verification), min_confidence=0.85
+    )
 
 
 def create_runtime() -> RuntimeServices:
@@ -43,10 +46,11 @@ def create_visual_service() -> VisualService:
     return VisualService()
 
 
-@dataclass(frozen=True)
+@dataclass
 class MCPServices:
     runtime: RuntimeServices
     visual: VisualService
+    click_active: bool = False
 
 
 @asynccontextmanager
@@ -380,6 +384,15 @@ async def handle_list_tools() -> list[types.Tool]:
             ),
         ]
     )
+    for tool in tools:
+        if tool.name in {"click_element", "click_visual_target"}:
+            tool.inputSchema["properties"]["verify"] = VERIFY_SCHEMA
+            tool.description += (
+                " Optional verify checks one AXValue transition in the same window. "
+                "Without it the outcome remains unverified. Never retry a possible mutation."
+            )
+        elif tool.name in {"get_ui_snapshot", "get_runtime_status"}:
+            tool.annotations = types.ToolAnnotations(readOnlyHint=True, openWorldHint=False)
     return tools
 
 
@@ -400,7 +413,7 @@ def _result(
     )
 
 
-def _failure(error: MacMaestroError) -> types.CallToolResult:
+def _error_payload(error: MacMaestroError) -> dict[str, Any]:
     trace = RunTrace(
         ok=False,
         error=str(error),
@@ -408,7 +421,11 @@ def _failure(error: MacMaestroError) -> types.CallToolResult:
         verification_status=error.verification_status,
         may_have_modified=error.may_have_modified,
     )
-    return _result(trace.model_dump(mode="json"), is_error=True)
+    return trace.model_dump(mode="json")
+
+
+def _failure(error: MacMaestroError) -> types.CallToolResult:
+    return _result(_error_payload(error), is_error=True)
 
 
 @server.call_tool(validate_input=False)
@@ -422,7 +439,12 @@ async def handle_call_tool(
     try:
         validate(arguments, tools[name].inputSchema)
     except SchemaError as exc:
-        return _failure(MacMaestroError(exc.message, code="invalid_arguments"))
+        message = (
+            "Invalid verification arguments."
+            if arguments and "verify" in arguments
+            else exc.message
+        )
+        return _failure(MacMaestroError(message, code="invalid_arguments"))
     assert arguments is not None
     if name in {
         "press_key",
@@ -440,12 +462,20 @@ async def handle_call_tool(
     try:
         services: MCPServices = server.request_context.lifespan_context
         runtime = services.runtime
+        if services.click_active and name in {
+            "click_element",
+            "click_visual_target",
+            "type_in_app",
+            "run_background_self_test",
+        }:
+            raise MacMaestroError(
+                "A click or its verification is active.", code="action_in_progress"
+            )
         if name == "get_runtime_status":
-            payload = runtime.status(arguments.get("bundle_id"))
-            payload["visual"] = {
-                "foreground_click_enabled": services.visual.foreground_enabled,
-                "screen_recording_available": runtime.screen_recording_available(),
-            }
+            payload = runtime.capabilities(
+                arguments.get("bundle_id"), foreground=services.visual.foreground_enabled
+            )
+            payload["click_active"] = services.click_active
             return _result(payload)
         if name == "run_background_self_test":
             return _result(
@@ -460,17 +490,15 @@ async def handle_call_tool(
                 arguments["bundle_id"], arguments.get("window_id")
             )
             return _result(payload, is_error=payload.get("ok") is False, image=image)
-        if name == "click_visual_target":
+        if name in {"click_element", "click_visual_target"}:
             runtime.guard_mutation()
-            payload = await services.visual.click(
-                arguments["snapshot_id"],
-                arguments["x"],
-                arguments["y"],
-                arguments.get("method", "accessibility"),
-                guard_mutation=runtime.guard_mutation,
-            )
+            services.click_active = True
+            try:
+                payload = await _click(services, name, arguments)
+            finally:
+                services.click_active = False
             return _result(payload, is_error=payload.get("ok") is False)
-        if name in {"click_element", "type_in_app"}:
+        if name == "type_in_app":
             runtime.guard_mutation()
         payload = _execute_ui(name, arguments)
         return _result(payload, is_error=payload.get("ok") is False)
@@ -486,8 +514,36 @@ async def handle_call_tool(
         )
 
 
-def _execute_ui(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-    maestro = get_maestro(arguments["bundle_id"])
+async def _click(services: MCPServices, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    check = ClickVerification(arguments["verify"]) if "verify" in arguments else None
+    try:
+        if name == "click_visual_target":
+            payload = await services.visual.click(
+                arguments["snapshot_id"],
+                arguments["x"],
+                arguments["y"],
+                arguments.get("method", "accessibility"),
+                guard_mutation=services.runtime.guard_mutation,
+                verification=check,
+            )
+        else:
+            payload = _execute_ui(name, arguments, verification=check)
+    except MacMaestroError as exc:
+        if check is None:
+            raise
+        payload = _error_payload(exc)
+    if check is not None:
+        await check.finish(payload)
+    return payload
+
+
+def _execute_ui(
+    name: str, arguments: dict[str, Any], *, verification: ClickVerification | None = None
+) -> dict[str, Any]:
+    bundle = arguments["bundle_id"]
+    maestro = (
+        get_maestro(bundle, verification=verification) if verification else get_maestro(bundle)
+    )
     if name == "get_ui_snapshot":
         return maestro.backend.snapshot(arguments["bundle_id"]).model_dump(mode="json")
     selector = ElementSelector(
@@ -506,7 +562,7 @@ def _execute_ui(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     return maestro.run([action]).model_dump(mode="json")
 
 
-async def _run_server():
+async def _run_server() -> None:
     async with stdio_server() as (read_stream, write_stream):
         await server.run(
             read_stream,

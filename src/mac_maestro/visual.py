@@ -21,6 +21,7 @@ from typing import Any, Literal
 from uuid import uuid4
 
 from .errors import MacMaestroError
+from .verification import ClickVerification
 
 ClickMethod = Literal["accessibility", "foreground"]
 Bounds = tuple[float, float, float, float]
@@ -57,6 +58,7 @@ class Frame:
     png: bytes
     text: list[dict[str, Any]]
     ocr_available: bool = True
+    timings_ms: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,7 +222,8 @@ class _SwiftCapture:
                 "capture" if recognize_text else "refresh",
                 str(window.window_id),
                 str(window.pid),
-                timeout=12,
+                # Vision initialization can dominate the first capture under load.
+                timeout=30 if recognize_text else 12,
             )
             payload = json.loads(raw)
             if status:
@@ -232,9 +235,18 @@ class _SwiftCapture:
                     code="visual_snapshot_stale",
                 )
             return Frame(
-                payload["width"], payload["height"], png, payload["text"], payload["ocr_available"]
+                payload["width"],
+                payload["height"],
+                png,
+                payload["text"],
+                payload["ocr_available"],
+                payload.get("timings_ms", {}),
             )
-        except (OSError, TimeoutError, ValueError, TypeError, KeyError) as exc:
+        except TimeoutError as exc:
+            raise MacMaestroError(
+                "The visual helper exceeded its deadline.", code="visual_capture_timeout"
+            ) from exc
+        except (OSError, ValueError, TypeError, KeyError) as exc:
             raise MacMaestroError(
                 "The native visual helper did not return a complete frame.",
                 code="visual_capture_failed",
@@ -347,6 +359,7 @@ class VisualService:
                 "height": frame.height,
                 "text": frame.text,
                 "ocr_available": frame.ocr_available,
+                "timings_ms": frame.timings_ms,
             }, frame.png
 
     async def click(
@@ -357,6 +370,7 @@ class VisualService:
         method: ClickMethod = "accessibility",
         *,
         guard_mutation: Callable[[], None],
+        verification: ClickVerification | None = None,
     ) -> dict[str, Any]:
         from .backends.ax import AXBackend
 
@@ -409,7 +423,7 @@ class VisualService:
                     )
                 del self._snapshots[snapshot_id]
 
-            backend = AXBackend()
+            backend = AXBackend(verification=verification)
             if method == "accessibility":
                 outcome = backend.press_visual_point(
                     snapshot.bundle_id,
