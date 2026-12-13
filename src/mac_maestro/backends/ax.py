@@ -26,8 +26,8 @@ from ApplicationServices import (
 from CoreFoundation import CFEqual, CFRunLoopRunInMode, kCFRunLoopDefaultMode
 from objc import error as ObjCError
 
-from ..errors import ActionExecutionError
-from ..matcher import find_exact_match
+from ..errors import ActionExecutionError, ElementAmbiguousError, ElementNotFoundError
+from ..matcher import exact_text
 from ..models import (
     ActionOutcome,
     AXNodeSnapshot,
@@ -147,9 +147,58 @@ class AXBackend:
             window = self._read_attr(element, "AXWindow", optional=True)
             self._bind_verification(self._bundle_id, self._pid, window, focus)
             self._validated_element(match)
+            self._require_press_target(element, window)
             return lambda: AXUIElementPerformAction(element, "AXPress")
 
         return self._mutate(prepare=prepare)
+
+    def _require_press_target(self, element: Any, window: Any) -> None:
+        owner = self._read_attr(element, "AXWindow", optional=True)
+        if owner is None or not self._query(CFEqual, window, owner):
+            raise ActionExecutionError("The click target changed windows.", code="element_stale")
+        if "AXPress" not in self._actions(element):
+            raise ActionExecutionError("AXPress is no longer available.", code="element_stale")
+
+    def _observation_attr(self, node: Any, name: str, check: ClickVerification) -> Any:
+        self._set_timeout(node, limit=check.remaining())
+        return self._read_attr(node, name, optional=True)
+
+    def _matches_observation(self, node: Any, check: ClickVerification) -> bool:
+        for attribute, expected in (
+            ("AXRole", check.target.role),
+            ("AXTitle", check.target.title),
+            ("AXDescription", check.target.description),
+        ):
+            if expected is not None:
+                actual = self._text(self._observation_attr(node, attribute, check))
+                if not exact_text(expected, actual):
+                    return False
+        visible = self._observation_attr(node, "AXVisible", check)
+        return visible is None or bool(visible)
+
+    def _observation_target(self, window: Any, check: ClickVerification) -> Any:
+        # A cached match cannot establish uniqueness after the UI changes. Search
+        # the entire bounded subtree without reading unrelated values or actions.
+        pending = [(window, 0)]
+        candidate = None
+        while pending:
+            node, depth = pending.pop()
+            if depth and self.config.traversal_delay_seconds:
+                time.sleep(min(self.config.traversal_delay_seconds, check.remaining()))
+            if self._matches_observation(node, check):
+                if candidate is not None:
+                    raise ElementAmbiguousError("More than one element satisfies the selector.")
+                candidate = node
+            children = self._observation_attr(node, "AXChildren", check) or []
+            if self._children_truncated(depth, len(children)):
+                raise ActionExecutionError(
+                    "Snapshot is truncated; uniqueness cannot be established.",
+                    code="snapshot_incomplete",
+                )
+            pending.extend((child, depth + 1) for child in reversed(children))
+        if candidate is None:
+            raise ElementNotFoundError("No element satisfies every selector field.")
+        return candidate
 
     def _bind_verification(
         self, bundle_id: str, pid: int, window: Any, focus: tuple[int, Any]
@@ -160,43 +209,48 @@ class AXBackend:
         if window is None:
             raise ActionExecutionError("Missing target window.", code="verification_unavailable")
 
-        # Keep the action's element cache intact. A new search on each read also
-        # detects selectors that became ambiguous while the application updated.
-        observer = AXBackend(self.config)
         original: Any = None
+        owner_required = False
+
+        def require_window() -> None:
+            check.remaining()
+            if self._pid_for_bundle_id(bundle_id) != pid:
+                raise ActionExecutionError("Target process changed.", code="target_process_changed")
+            if self._value(self._query(AXUIElementGetPid, window, None)) != pid:
+                raise ActionExecutionError("Window changed.", code="visual_window_mismatch")
+
+        def require_target(node: Any) -> None:
+            nonlocal owner_required
+            owner = self._observation_attr(node, "AXWindow", check)
+            if (
+                self._value(self._query(AXUIElementGetPid, node, None)) != pid
+                or (owner is None and owner_required)
+                or (owner is not None and not self._query(CFEqual, window, owner))
+                or (original is not None and not self._query(CFEqual, node, original))
+                or not self._matches_observation(node, check)
+            ):
+                raise ActionExecutionError(
+                    "Observation target changed.", code="verification_unavailable"
+                )
+            owner_required = owner is not None
 
         def read() -> str:
             nonlocal original
             if not self._same_focus(focus, self._focus_state()):
                 raise ActionExecutionError("Focus changed.", code="focus_changed")
             try:
-                if self._pid_for_bundle_id(bundle_id) != pid:
-                    raise ActionExecutionError(
-                        "Target process changed.", code="target_process_changed"
-                    )
-                if self._value(self._query(AXUIElementGetPid, window, None)) != pid:
-                    raise ActionExecutionError("Window changed.", code="visual_window_mismatch")
-                observer._element_cache.clear()
-                root = observer._snapshot_element(
-                    element=window, path="root", depth=0, bundle_id=bundle_id
-                )
-                match = find_exact_match(root, check.target, observation=True)
-                node = observer._element_cache[match.element_id]
-                owner = self._read_attr(node, "AXWindow", optional=True)
-                if (
-                    self._value(self._query(AXUIElementGetPid, node, None)) != pid
-                    or (owner is not None and not self._query(CFEqual, window, owner))
-                    or (original is not None and not self._query(CFEqual, node, original))
-                ):
-                    raise ActionExecutionError(
-                        "Observation target changed.", code="verification_unavailable"
-                    )
+                require_window()
+                node = self._observation_target(window, check)
+                require_target(node)
+                value = self._text(self._observation_attr(node, "AXValue", check))
+                require_target(node)
+                require_window()
                 original = node
-                if match.node.value is None:
+                if value is None:
                     raise ActionExecutionError(
                         "AXValue unavailable.", code="verification_unavailable"
                     )
-                return match.node.value
+                return value
             finally:
                 if not self._same_focus(focus, self._focus_state()):
                     raise ActionExecutionError("Focus changed.", code="focus_changed")
@@ -214,10 +268,7 @@ class AXBackend:
     ) -> ActionOutcome:
         self.ensure_accessibility_permissions()
 
-        def prepare(_focus: tuple[int, Any]) -> Callable[[], int]:
-            self._validate_visual_target(bundle_id, pid, point, bounds)
-            app = AXUIElementCreateApplication(pid)
-            self._set_timeout(app)
+        def resolve(app: Any) -> tuple[Any, Any, ClickAction]:
             element = self._value(
                 self._query(AXUIElementCopyElementAtPosition, app, *point, None), optional=True
             )
@@ -241,11 +292,29 @@ class AXBackend:
             role = self._text(self._read_attr(element, "AXRole", optional=True))
             title = self._text(self._read_attr(element, "AXTitle", optional=True))
             description = self._text(self._read_attr(element, "AXDescription", optional=True))
+            action = ClickAction(role=role, title=title, description=description)
             policy = SafetyPolicy()
-            policy.validate(ClickAction(role=role, title=title, description=description))
+            policy.validate(action)
             if description and description.strip():
                 policy.validate(ClickAction(contains_text=description))
-            self._bind_verification(bundle_id, pid, window, _focus)
+            return element, window, action
+
+        def prepare(focus: tuple[int, Any]) -> Callable[[], int]:
+            self._validate_visual_target(bundle_id, pid, point, bounds)
+            app = AXUIElementCreateApplication(pid)
+            self._set_timeout(app)
+            element, window, action = resolve(app)
+            if self._verification is not None:
+                self._bind_verification(bundle_id, pid, window, focus)
+                current, owner, current_action = resolve(app)
+                if (
+                    not self._query(CFEqual, element, current)
+                    or not self._query(CFEqual, window, owner)
+                    or current_action != action
+                ):
+                    raise ActionExecutionError(
+                        "The control at the selected point changed.", code="element_stale"
+                    )
             before_dispatch()
             return lambda: AXUIElementPerformAction(element, "AXPress")
 
@@ -375,11 +444,10 @@ class AXBackend:
             )
         return pids.pop()
 
-    def _set_timeout(self, element: Any) -> None:
+    def _set_timeout(self, element: Any, *, limit: float = math.inf) -> None:
+        seconds = min(self.config.messaging_timeout_seconds, limit)
         self._check_error(
-            self._query(
-                AXUIElementSetMessagingTimeout, element, self.config.messaging_timeout_seconds
-            )
+            self._query(AXUIElementSetMessagingTimeout, element, seconds)
         )
 
     def _best_root_element(self, app_ref: Any) -> Any:
@@ -389,6 +457,11 @@ class AXBackend:
                 return value
         windows = self._read_attr(app_ref, "AXWindows", optional=True)
         return windows[0] if windows else app_ref
+
+    def _children_truncated(self, depth: int, count: int) -> bool:
+        return count > self.config.snapshot_max_children or (
+            count > 0 and depth >= self.config.snapshot_max_depth
+        )
 
     def _snapshot_element(
         self,
@@ -416,10 +489,8 @@ class AXBackend:
         }
         raw_children = self._read_attr(element, "AXChildren", optional=True) or []
         children: list[AXNodeSnapshot] = []
-        truncated = len(raw_children) > self.config.snapshot_max_children
-        if depth >= self.config.snapshot_max_depth:
-            truncated |= bool(raw_children)
-        else:
+        truncated = self._children_truncated(depth, len(raw_children))
+        if depth < self.config.snapshot_max_depth:
             for idx, child in enumerate(raw_children[: self.config.snapshot_max_children]):
                 children.append(
                     self._snapshot_element(

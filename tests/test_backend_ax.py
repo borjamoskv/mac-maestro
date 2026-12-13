@@ -198,6 +198,13 @@ def test_conflicting_selector_never_matches_by_role_alone(harness):
     assert not harness.calls
 
 
+@pytest.mark.parametrize("state", [{"enabled": False}, {"visible": False}])
+def test_an_explicit_state_mismatch_cannot_press_an_enabled_visible_button(harness, state):
+    trace = harness.maestro().run([ClickAction(title="Increment", **state)])
+    assert trace.error_code == "element_not_found"
+    assert not trace.may_have_modified and not harness.calls
+
+
 def test_truncated_snapshot_cannot_prove_unique_target(harness):
     harness.backend.config = AXBackendConfig(snapshot_max_children=1)
     trace = harness.maestro().run([ClickAction(title="Increment")])
@@ -489,6 +496,27 @@ def test_wait_requires_exact_title_even_if_role_matches(harness):
         MaestroWorkflow(harness.maestro()).wait_for(
             ElementSelector(role="AXButton", title="Save"), timeout=0.01, interval=0.002
         )
+    assert not harness.calls
+
+
+def test_read_only_wait_can_observe_a_static_label_without_allowing_a_click(harness):
+    selector = ElementSelector(role="AXStaticText", description=" Fixture COUNT ", enabled=None)
+    maestro = harness.maestro()
+    label = MaestroWorkflow(maestro).wait_for(selector, timeout=0.1, interval=0.01)
+    assert label.value == "0" and not label.enabled
+    result = maestro.run([ClickAction(**selector.model_dump())])
+    assert result.error_code == "element_not_found" and not harness.calls
+
+
+def test_wait_for_disabled_state_ignores_the_currently_enabled_control(harness):
+    disabled = harness.nodes["button"].copy()
+    disabled.update(AXEnabled=False, AXValue="disabled")
+    harness.nodes["disabled"] = disabled
+    harness.nodes["window"]["AXChildren"].append("disabled")
+    workflow = MaestroWorkflow(harness.maestro())
+    selector = ElementSelector(title="Increment", enabled=False)
+    assert workflow.wait_for(selector, timeout=0.1).value == "disabled"
+    assert workflow.wait_for(ElementSelector(title="Increment"), timeout=0.1).enabled
     assert not harness.calls
 
 

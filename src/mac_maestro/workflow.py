@@ -45,7 +45,7 @@ class MaestroWorkflow:
             try:
                 root = self.maestro.backend.snapshot(self.maestro.bundle_id)
                 if getattr(self.maestro.backend, "requires_exact_selectors", False):
-                    return find_exact_match(root, selector).node
+                    return find_exact_match(root, selector, observation=True).node
                 return find_best_match(root, selector).node
             except MacMaestroError as exc:
                 if exc.code not in {"element_not_found", "element_stale"}:

@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 
 pytest.importorskip("ApplicationServices")
@@ -7,6 +9,7 @@ from _ax_harness import Harness
 
 import mac_maestro.backends.ax as ax
 from mac_maestro.errors import ActionExecutionError, MacMaestroError
+from mac_maestro.verification import ClickVerification
 
 BUNDLE = "test.fixture"
 PID = 7
@@ -111,6 +114,77 @@ def test_visual_press_reports_uncertainty_after_ax_dispatch(harness):
     assert failure.value.verification_status == "unverified"
     assert failure.value.may_have_modified
     assert harness.calls == [("press", "button", "AXPress")]
+
+
+@pytest.fixture
+def observation(harness):
+    harness.nodes["counter"]["AXWindow"] = "window"
+    check = ClickVerification(
+        {"target": {"description": "Fixture count"}, "from_value": "0", "to_value": "1"}
+    )
+    harness.backend._verification = check
+    return check
+
+
+def test_verified_visual_press_consumes_the_frame_once_and_checks_the_same_control(
+    harness, observation, monkeypatch
+):
+    hits = []
+    consumed = []
+
+    def hit(app, x, y, out):
+        hits.append((x, y))
+        return 0, "button"
+
+    monkeypatch.setattr(ax, "AXUIElementCopyElementAtPosition", hit)
+    outcome = visual_press(harness, lambda: consumed.append(len(hits)))
+    result = {"ok": True, **outcome.model_dump()}
+    asyncio.run(observation.finish(result))
+    assert result["verification_status"] == "verified"
+    assert hits == [POINT, POINT] and consumed == [2]
+    assert harness.calls == [("press", "button", "AXPress")]
+
+
+@pytest.mark.parametrize(
+    ("change", "code"),
+    [
+        ("moved", "element_stale"),
+        ("renamed", "element_stale"),
+        ("window", "visual_window_mismatch"),
+        ("disabled", "invalid_target"),
+        ("unpressable", "visual_no_ax_action"),
+    ],
+)
+def test_visual_press_rechecks_the_hit_after_the_precondition_before_consuming_the_frame(
+    harness, observation, monkeypatch, change, code
+):
+    target = "button"
+    harness.nodes["replacement"] = harness.nodes["button"].copy()
+    harness.pids["replacement"] = PID
+    harness.actions["replacement"] = ["AXPress"]
+
+    def read(element, attribute, out):
+        nonlocal target
+        if (element, attribute) == ("counter", "AXValue"):
+            if change == "moved":
+                target = "replacement"
+            elif change == "renamed":
+                harness.nodes["button"]["AXTitle"] = "Next"
+            elif change == "window":
+                harness.nodes["button"]["AXWindow"] = "other-window"
+            elif change == "disabled":
+                harness.nodes["button"]["AXEnabled"] = False
+            else:
+                harness.actions["button"] = []
+        return harness.read(element, attribute, out)
+
+    monkeypatch.setattr(ax, "AXUIElementCopyAttributeValue", read)
+    monkeypatch.setattr(ax, "AXUIElementCopyElementAtPosition", lambda *args: (0, target))
+    consumed = []
+    with pytest.raises(MacMaestroError) as failure:
+        visual_press(harness, lambda: consumed.append(True))
+    assert failure.value.code == code
+    assert not failure.value.may_have_modified and not consumed and not harness.calls
 
 
 @pytest.fixture

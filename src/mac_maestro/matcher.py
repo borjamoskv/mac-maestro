@@ -20,6 +20,10 @@ def _norm(value: str | None) -> str:
     return (value or "").strip().casefold()
 
 
+def exact_text(expected: str | None, actual: str | None) -> bool:
+    return _norm(expected) == _norm(actual)
+
+
 def _score_text(
     expected: str | None, actual: str | None, weight: float, label: str
 ) -> tuple[float, str | None]:
@@ -153,12 +157,16 @@ def find_exact_match(
     fields = ("role", "subrole", "title", "description", "value")
     candidates = []
     for node in nodes:
-        # Read-only labels need not advertise AXEnabled or any action.
-        if not node.visible or (not observation and not node.enabled):
+        if not node.visible or selector.visible is False:
+            continue
+        # A wait can inspect a disabled label. An action always requires AXEnabled.
+        if not observation and not node.enabled:
+            continue
+        if selector.enabled is not None and selector.enabled != node.enabled:
             continue
         if any(
             getattr(selector, field) is not None
-            and _norm(getattr(selector, field)) != _norm(getattr(node, field))
+            and not exact_text(getattr(selector, field), getattr(node, field))
             for field in fields
         ):
             continue

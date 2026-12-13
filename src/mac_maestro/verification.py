@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import time
 from collections.abc import Callable
 from typing import Any
@@ -42,6 +43,7 @@ class ClickVerification:
         self.timeout = int(spec.get("timeout_ms", 2000)) / 1000
         self._reader: Callable[[], str] | None = None
         self._start = time.monotonic()
+        self._deadline = math.inf
         self._reads = 0
 
     def bind(self, reader: Callable[[], str]) -> None:
@@ -56,12 +58,24 @@ class ClickVerification:
             "duration_ms": round((time.monotonic() - self._start) * 1000, 2),
         }
 
+    def remaining(self) -> float:
+        """Bound each native read once the post-click observation has started."""
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:
+            raise MacMaestroError(
+                "Expected AXValue was not observed in time. Do not retry.",
+                code="verification_timeout",
+            )
+        return remaining
+
     async def finish(self, payload: dict[str, Any]) -> None:
+        # A bound reader retains the AX backend, including its window and snapshot.
+        reader, self._reader = self._reader, None
         observation_ms = 0.0
         if payload["ok"]:
             started = time.monotonic()
             try:
-                await self._observe()
+                await self._observe(reader)
             except MacMaestroError as exc:
                 payload.update(
                     ok=False,
@@ -75,14 +89,15 @@ class ClickVerification:
             observation_ms = (time.monotonic() - started) * 1000
         payload["verification"] = {**self.metrics(), "observation_ms": round(observation_ms, 2)}
 
-    async def _observe(self) -> None:
-        deadline = time.monotonic() + self.timeout
-        if self._reader is None:
+    async def _observe(self, reader: Callable[[], str] | None) -> None:
+        if reader is None:
             raise MacMaestroError("No window was bound.", code="verification_unavailable")
-        while time.monotonic() < deadline:
+        self._deadline = time.monotonic() + self.timeout
+        while True:
+            self.remaining()
             self._reads += 1
             try:
-                value = self._reader()
+                value = reader()
             except MacMaestroError as exc:
                 if exc.code in {
                     "focus_changed",
@@ -90,18 +105,15 @@ class ClickVerification:
                     "target_process_changed",
                     "target_process_unavailable",
                     "visual_window_mismatch",
+                    "verification_timeout",
                 }:
                     raise
+                self.remaining()
                 raise MacMaestroError(
                     "Cannot read the original control. Do not retry.",
                     code="verification_unavailable",
                 ) from exc
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
+            remaining = self.remaining()
             if value == self.expected:
                 return
             await asyncio.sleep(min(remaining, 0.05))
-        raise MacMaestroError(
-            "Expected AXValue was not observed in time. Do not retry.", code="verification_timeout"
-        )
