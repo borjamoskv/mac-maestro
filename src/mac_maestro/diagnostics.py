@@ -368,15 +368,16 @@ class RuntimeServices:
                 or len(fields) > 1
                 or len(counters) > 1
                 or any(field["value"] != value for field in fields)
-                or any(counter["value"] != count for counter in counters)
+                or any(counter["value"] not in ("0", count) for counter in counters)
             ):
                 break
-            if fields and counters:
+            if fields and counters and counters[0]["value"] == count:
                 return fields[0]
+            awaiting_increment = bool(fields and counters and count == "1")
             remaining = deadline - loop.time()
-            if not wait_for_controls or remaining <= 0:
+            if remaining <= 0 or not (wait_for_controls or awaiting_increment):
                 break
-            # The fixture can publish its PID before macOS exposes its window to AX.
+            # AX can lag behind launch or a press. Poll only the read, never the action.
             await asyncio.sleep(min(remaining, 0.05))
         raise MacMaestroError("Fixture state was not verified.", code="fixture_state_failed")
 

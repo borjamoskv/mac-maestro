@@ -482,3 +482,61 @@ def test_focus_comparison_failure_before_dispatch_does_not_modify(harness, monke
     assert trace.error_code == "focus_unavailable"
     assert not trace.may_have_modified
     assert not harness.calls
+
+
+def test_wait_requires_exact_title_even_if_role_matches(harness):
+    with pytest.raises(MacMaestroError, match="Timeout waiting for element"):
+        MaestroWorkflow(harness.maestro()).wait_for(
+            ElementSelector(role="AXButton", title="Save"), timeout=0.01, interval=0.002
+        )
+    assert not harness.calls
+
+
+@pytest.mark.parametrize(
+    "reason", ["accessibility_denied", "snapshot_incomplete", "element_ambiguous"]
+)
+def test_wait_preserves_nontransient_errors(harness, reason):
+    if reason == "accessibility_denied":
+        harness.trusted = False
+    elif reason == "snapshot_incomplete":
+        harness.backend.config = AXBackendConfig(snapshot_max_children=1)
+    else:
+        harness.nodes["window"]["AXChildren"].append("button")
+    with pytest.raises(MacMaestroError) as error:
+        MaestroWorkflow(harness.maestro()).wait_for(
+            ElementSelector(title="Increment"), timeout=0.02, interval=0.005
+        )
+    assert error.value.code == reason
+    assert len(harness.prompts) == 1
+    assert not harness.calls
+
+
+@pytest.mark.parametrize("observed", [True, False])
+def test_waiting_for_a_delayed_effect_never_repeats_a_press(harness, observed):
+    readings = []
+
+    def condition():
+        readings.append(harness.nodes["counter"]["AXValue"])
+        return len(readings) == 3 and observed
+
+    completed = MaestroWorkflow(harness.maestro()).do_until(
+        lambda: harness.maestro().run([ClickAction(title="Increment")]),
+        condition,
+        max_attempts=3,
+        interval=0,
+    )
+    assert completed == observed
+    assert readings == ["1", "1", "1"]
+    assert harness.calls == [("press", "button", "AXPress")]
+
+
+@pytest.mark.parametrize("invalid", [float("inf"), float("nan"), -1, True])
+def test_invalid_intervals_do_not_dispatch(harness, invalid):
+    flow = MaestroWorkflow(harness.maestro())
+    with pytest.raises(ValueError):
+        flow.run_with_retry([ClickAction(title="Increment")], delay=invalid)
+    with pytest.raises(ValueError):
+        flow.do_until(lambda: harness.maestro().run([]), lambda: False, interval=invalid)
+    with pytest.raises(ValueError):
+        flow.wait_for(ElementSelector(title="Increment"), interval=invalid)
+    assert not harness.calls and not harness.prompts

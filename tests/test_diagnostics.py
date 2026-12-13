@@ -780,3 +780,30 @@ def test_closed_runtime_refuses_new_jobs(setup):
     with pytest.raises(MacMaestroError) as exc:
         runtime.start()
     assert exc.value.code == "runtime_closed"
+
+
+def test_counter_can_update_one_read_later_without_a_second_click(setup):
+    runtime, harness = setup
+    execute = runtime.execute
+    readings = []
+
+    def lagging_counter(name, arguments):
+        result = execute(name, arguments)
+        if name == "get_ui_snapshot" and len(harness.calls) == 2:
+            counter = result["children"][-1]
+            if not readings:
+                counter["value"] = "0"
+            readings.append(counter["value"])
+        return result
+
+    runtime.execute = lagging_counter
+
+    async def scenario():
+        started = runtime.start()
+        await runtime.task
+        result = runtime.result(started["run_id"])
+        assert result["status"] == "passed", result["errors"]
+        assert readings == ["0", "1"]
+        assert [call[0] for call in harness.calls] == ["write", "press"]
+
+    asyncio.run(scenario())
