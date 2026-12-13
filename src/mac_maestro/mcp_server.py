@@ -1,15 +1,17 @@
 import asyncio
 import json
 from base64 import b64encode
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 
 import anyio
 import mcp.types as types
-from jsonschema import ValidationError as SchemaError
-from jsonschema import validate
+from jsonschema import ValidationError as InputValidationError
+from jsonschema.protocols import Validator
+from jsonschema.validators import validator_for
 from mcp.server import NotificationOptions, Server
 from mcp.server.models import InitializationOptions
 from mcp.server.stdio import stdio_server
@@ -70,9 +72,7 @@ async def server_lifespan(server: Server) -> AsyncIterator[MCPServices]:
 server = Server("mac-maestro", version=PACKAGE_VERSION, lifespan=server_lifespan)
 
 
-@server.list_tools()
-async def handle_list_tools() -> list[types.Tool]:
-    """List available tools for macOS automation."""
+def _build_tools() -> list[types.Tool]:
     tools = [
         types.Tool(
             name="get_ui_snapshot",
@@ -386,7 +386,8 @@ async def handle_list_tools() -> list[types.Tool]:
     )
     for tool in tools:
         if tool.name in {"click_element", "click_visual_target"}:
-            tool.inputSchema["properties"]["verify"] = VERIFY_SCHEMA
+            tool.inputSchema["properties"]["verify"] = deepcopy(VERIFY_SCHEMA)
+            assert tool.description is not None
             tool.description += (
                 " Optional verify checks one AXValue transition in the same window. "
                 "Without it the outcome remains unverified. Never retry a possible mutation."
@@ -394,6 +395,29 @@ async def handle_list_tools() -> list[types.Tool]:
         elif tool.name in {"get_ui_snapshot", "get_runtime_status"}:
             tool.annotations = types.ToolAnnotations(readOnlyHint=True, openWorldHint=False)
     return tools
+
+
+def _input_validator(tool: types.Tool) -> Validator:
+    schema = tool.inputSchema
+    validator = validator_for(schema)
+    validator.check_schema(schema)
+    return validator(schema)
+
+
+_TOOLS = _build_tools()
+_VALIDATORS = {tool.name: _input_validator(tool) for tool in _TOOLS}
+
+# MCP 1.x registers handlers in place but leaves the decorator return types unspecified.
+_ListHandler = Callable[[], Awaitable[list[types.Tool]]]
+_CallHandler = Callable[[str, dict[str, Any] | None], Awaitable[types.CallToolResult]]
+_list_tools: Callable[[], Callable[[_ListHandler], _ListHandler]] = server.list_tools
+_call_tool: Callable[[_CallHandler], _CallHandler] = server.call_tool(validate_input=False)
+
+
+@_list_tools()
+async def handle_list_tools() -> list[types.Tool]:
+    # Discovery clients must not mutate the schemas used by the running server.
+    return deepcopy(_TOOLS)
 
 
 def _result(
@@ -428,17 +452,17 @@ def _failure(error: MacMaestroError) -> types.CallToolResult:
     return _result(_error_payload(error), is_error=True)
 
 
-@server.call_tool(validate_input=False)
+@_call_tool
 async def handle_call_tool(
     name: str,
     arguments: dict[str, Any] | None,
 ) -> types.CallToolResult:
-    tools = {tool.name: tool for tool in await handle_list_tools()}
-    if name not in tools:
+    validator = _VALIDATORS.get(name)
+    if validator is None:
         return _failure(MacMaestroError("Unknown tool.", code="unknown_tool"))
     try:
-        validate(arguments, tools[name].inputSchema)
-    except SchemaError as exc:
+        validator.validate(arguments)
+    except InputValidationError as exc:
         message = (
             "Invalid verification arguments."
             if arguments and "verify" in arguments
@@ -549,6 +573,7 @@ def _execute_ui(
     selector = ElementSelector(
         **{key: arguments[key] for key in ("role", "title", "description") if key in arguments}
     )
+    action: ClickAction | TypeAction
     if name == "click_element":
         action = ClickAction(**selector.model_dump())
     elif name == "type_in_app":
