@@ -1,75 +1,114 @@
-# mac-maestro
+# Mac Maestro
 
-mac-maestro is an alpha Python library for automating macOS applications through the Accessibility (AX) API. It matches UI elements by properties such as role and title, applies a safety policy, and returns a structured execution trace. A mock backend supports development without controlling a real application.
+Mac Maestro is an alpha Python library for automating macOS apps through Accessibility. Find the **Save** button by its role and title, preview the match, then inspect the trace to see why it matched.
 
-## Install with your coding agent
+**Python 3.11+** · [Release v0.2.1](https://github.com/borjamoskv/mac-maestro/releases/tag/v0.2.1) · [Technical specification](docs/TECHNICAL_SPEC.md) · [Apache 2.0](LICENSE)
 
-Ask an agent running on your own Mac:
+## Try a click in memory
 
-> Install mac-maestro from https://github.com/borjamoskv/mac-maestro in an isolated Python virtual environment. Inspect the checked-out revision and its dependencies before installation. Follow AGENTS.md, run the mock smoke test and the test suite, and report the commit SHA, Python version, dependency check and test results. Do not request Accessibility access or operate real applications during setup. Stop if dependency resolution or tests fail.
+The example uses a simulated button. It needs no running app, PyObjC or Accessibility permission. In an empty directory, run the following in Bash or Zsh.
 
-The agent needs a local terminal, Git and Python 3.11+. A cloud-only agent cannot control your Mac's desktop. Use a reviewed revision; the dependency update in [PR #9](https://github.com/borjamoskv/mac-maestro/pull/9) is not part of main until merged.
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install https://github.com/borjamoskv/mac-maestro/archive/refs/tags/v0.2.1.zip
+python -m pip check
+```
 
-## Requirements and installation
+Paste this block into the same terminal. The first run finds the button without clicking. The second records a click in memory.
 
-- Python 3.11 or later.
-- macOS, the optional PyObjC dependencies, and Accessibility permission for the real AX backend.
-- The target application must be running and expose the elements you want to control through Accessibility.
+```bash
+python - <<'PY'
+from mac_maestro import AXNodeSnapshot, ClickAction, MacMaestro
+from mac_maestro.backends.mock import MockBackend
+
+button = AXNodeSnapshot(element_id="save", role="AXButton", title="Save")
+backend = MockBackend(button)
+app = MacMaestro(bundle_id="example.editor", backend=backend, min_confidence=0.55)
+actions = [ClickAction(role="AXButton", title="Save")]
+
+preview = app.run(actions, dry_run=True)
+assert preview.ok, preview.error
+assert backend.executed == []
+match = next(event for event in preview.events if event.phase == "match")
+hit = match.payload
+print(hit["element_id"], hit["confidence"], hit["reasons"])
+
+trace = app.run(actions)
+assert trace.ok, trace.error
+assert backend.executed == [{"kind": "click", "element_id": "save"}]
+print(backend.executed)
+PY
+```
+
+Expected output
+
+```text
+save 0.55 ['role:exact', 'title:exact']
+[{'kind': 'click', 'element_id': 'save'}]
+```
+
+**Why 0.55?** The [matcher](src/mac_maestro/matcher.py) adds `0.30` for the role and `0.25` for the title. The default threshold is zero, so a role alone can match. This example requires both fields.
+
+Try changing `Save` to `Export` in `ClickAction` only. The preview assertion stops the example before the mock click and shows the remaining score of `0.30`.
+
+## Read the trace
+
+| Question | Where to look |
+| --- | --- |
+| Did the run finish? | `trace.ok` and `trace.error` |
+| Which element matched? | The `match` event contains the element ID, score and reasons. |
+| Did the preview execute an action? | `preview.dry_run` records the mode. The example also checks `backend.executed`. |
+| How can I export the result? | `trace.to_json()` returns the full run. `trace.to_ndjson()` wraps event lines in start and end records. |
+
+A dry run reads the current UI. If the first step would open a dialog, preview its controls only after the dialog exists. A failed sequence can leave earlier actions in effect. Check the current state before retrying.
+
+## Connect to a macOS app
+
+For the tagged release, install the native adapter in the same environment.
+
+```bash
+python -m pip install "mac-maestro[macos] @ https://github.com/borjamoskv/mac-maestro/archive/refs/tags/v0.2.1.zip"
+python -c "from mac_maestro.backends import AXBackend; print(AXBackend.__name__)"
+```
+
+Importing `AXBackend` checks the installation. To use it, open the target app and pass the target app’s bundle ID and an `AXBackend` instance to `MacMaestro`. The app must expose the control through Accessibility. Labels can vary by language.
+
+- Only grant Accessibility access to a trusted host when you intend to automate a real app. Use **System Settings → Privacy & Security → Accessibility**.
+- Start with a snapshot and `dry_run=True`. Some native operations use mouse or keyboard events that can affect the focused window. A bundle ID alone does not isolate input.
+- The [default policy](src/mac_maestro/safety.py) blocks a short list of exact titles and limits text length. Review actions separately, and remove private UI data before sharing traces.
+
+## Choose a revision
+
+The example above works with both the tag and the current development branch. They share the package version `0.2.1`, so record the Git revision when reporting a result.
+
+| Source | Available actions |
+| --- | --- |
+| [v0.2.1](https://github.com/borjamoskv/mac-maestro/tree/v0.2.1) | Click, type text and press keys. |
+| [main](src/mac_maestro/models.py) | Also double-click, right-click, hover and scroll. |
+
+**MCP compatibility.** Use the Python API for this walkthrough. With `mcp==2.3.0`, importing the [server](src/mac_maestro/mcp_server.py) fails at `server.list_tools`. The example exercises the Python runtime only.
+
+## Develop locally
+
+Use a separate checkout and environment. These commands exclude the live test that opens TextEdit and can type into the focused application.
 
 ```bash
 git clone https://github.com/borjamoskv/mac-maestro.git
 cd mac-maestro
+git rev-parse HEAD
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -e '.[dev,macos]'
+python -m pip install -e '.[dev]'
 python -m pip check
-python -m pytest -q
-git rev-parse HEAD
+python -m pytest -q -rs -k 'not test_ax_snapshot_click_and_type'
 ```
 
-For mock-only development, omit the `macos` extra. Keep Accessibility disabled during installation and mock tests.
+<details>
+<summary>Install with a coding agent</summary>
 
-Only after deciding to use the real backend, manually grant Accessibility access to the application launching Python in **System Settings → Privacy & Security → Accessibility**. The backend can prompt for permission when it first takes a snapshot. Labels and available AX elements vary by application and language.
+> Read AGENTS.md and inspect the checked-out revision and dependencies. Use a fresh Python 3.11+ environment and install the development dependencies. Run the in-memory example, check dependencies and run the test selection above. Report the revision, Python version, pass count, skips and exclusions. Stop on failure. Leave Accessibility permissions and running applications untouched.
 
-## Try the mock backend
+</details>
 
-This example runs without interacting with a real application:
-
-```python
-from mac_maestro import AXNodeSnapshot, ClickAction, MacMaestro
-from mac_maestro.backends.mock import MockBackend
-
-root = AXNodeSnapshot(
-    element_id="root",
-    role="AXWindow",
-    children=[AXNodeSnapshot(element_id="new", role="AXButton", title="New Document")],
-)
-backend = MockBackend(root)
-maestro = MacMaestro(bundle_id="com.apple.TextEdit", backend=backend)
-actions = [ClickAction(role="AXButton", title="New Document")]
-preview = maestro.run(actions, dry_run=True)
-assert preview.ok, preview.error
-assert not backend.executed
-
-trace = maestro.run(actions)
-assert trace.ok, trace.error
-assert backend.executed == [{"kind": "click", "element_id": "new"}]
-print("mock smoke test: PASS")
-```
-
-For a real application, instantiate `AXBackend` from `mac_maestro.backends` and pass it as `backend`. `maestro.run(actions, dry_run=True)` resolves actions and produces a trace without executing UI actions. Inspect `trace.ok` and `trace.error` before relying on a result. See [the TextEdit example](examples/textedit_ax.py) for an AX-backed sequence; it requires a suitable TextEdit window and matching element labels.
-
-## Scope and limitations
-
-The runtime supports clicks, double and right clicks, hovering, scrolling, typing, and key presses. The default safety policy blocks a small set of exact destructive target titles and limits text length; it is not a general guarantee that an action is safe. Test selectors with `dry_run=True` and review actions before running them against real applications. A dry run does not simulate future UI states and is not authorization for a later action. Accessibility snapshots and traces can contain private application data; do not publish them without review. Workflows can partially succeed before failing; do not automatically retry non-idempotent actions.
-
-The repository also contains an MCP server, but its current entry point and backend initialization require fixes before it can be used as a supported integration. The Python API and mock backend are the recommended starting point.
-
-## Development
-
-```bash
-python -m pip install -e '.[dev,macos]'
-python -m pytest -x --tb=short
-```
-
-See [CONTRIBUTING.md](CONTRIBUTING.md), [the technical specification](docs/TECHNICAL_SPEC.md), and [SECURITY.md](SECURITY.md). Licensed under [Apache-2.0](LICENSE).
+[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Backend protocol](src/mac_maestro/backends/protocol.py)
