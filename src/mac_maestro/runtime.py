@@ -3,9 +3,10 @@ from __future__ import annotations
 from typing import Literal
 
 from .backends.protocol import BackendProtocol
-from .errors import ConfidenceBelowThresholdError, MacMaestroError
-from .matcher import find_all_matches, find_best_match
+from .errors import ConfidenceBelowThresholdError, ElementNotFoundError, MacMaestroError
+from .matcher import best_candidate, find_all_matches, find_exact_match
 from .models import (
+    ActionOutcome,
     ClickAction,
     DoubleClickAction,
     ElementMatch,
@@ -58,9 +59,17 @@ class MacMaestro:
         idx = 0
 
         try:
+            begin_run = getattr(self.backend, "begin_run", None)
+            if begin_run is not None:
+                begin_run()
             for idx, action in enumerate(actions):
                 action_kind = getattr(action, "kind", action.__class__.__name__)
 
+                self.safety_policy.validate(action)
+                validate_action = getattr(self.backend, "validate_action", None)
+                if validate_action is not None:
+                    validate_action(action)
+                outcome = None
                 root = self.backend.snapshot(self.bundle_id)
                 trace.set_snapshot(root)
                 trace.add(
@@ -71,7 +80,6 @@ class MacMaestro:
                     payload={"bundle_id": self.bundle_id},
                 )
 
-                self.safety_policy.validate(action)
                 trace.add(
                     phase="safety",
                     action_index=idx,
@@ -79,6 +87,7 @@ class MacMaestro:
                     message="Safety check passed",
                 )
 
+                matched: ElementMatch | None = None
                 match action:
                     case ClickAction():
                         selector = ElementSelector(**action.model_dump(exclude={"kind"}))
@@ -96,7 +105,7 @@ class MacMaestro:
                         )
 
                         if not dry_run:
-                            self.backend.click(matched)
+                            outcome = self.backend.click(matched)
                             trace.add(
                                 phase="execute",
                                 action_index=idx,
@@ -129,7 +138,7 @@ class MacMaestro:
                         )
 
                         if not dry_run:
-                            self.backend.double_click(matched)
+                            outcome = self.backend.double_click(matched)
                             trace.add(
                                 phase="execute",
                                 action_index=idx,
@@ -162,7 +171,7 @@ class MacMaestro:
                         )
 
                         if not dry_run:
-                            self.backend.right_click(matched)
+                            outcome = self.backend.right_click(matched)
                             trace.add(
                                 phase="execute",
                                 action_index=idx,
@@ -195,7 +204,7 @@ class MacMaestro:
                         )
 
                         if not dry_run:
-                            self.backend.hover(matched)
+                            outcome = self.backend.hover(matched)
                             trace.add(
                                 phase="execute",
                                 action_index=idx,
@@ -213,7 +222,6 @@ class MacMaestro:
                             )
 
                     case ScrollAction():
-                        matched = None
                         if action.target is not None:
                             matched = self._resolve_match(action.target, idx, action_kind, trace)
                             trace.add(
@@ -228,7 +236,7 @@ class MacMaestro:
                             )
 
                         if not dry_run:
-                            self.backend.scroll(action, matched)
+                            outcome = self.backend.scroll(action, matched)
                             trace.add(
                                 phase="execute",
                                 action_index=idx,
@@ -254,7 +262,6 @@ class MacMaestro:
                             )
 
                     case TypeAction():
-                        matched = None
                         if action.target is not None:
                             matched = self._resolve_match(action.target, idx, action_kind, trace)
                             trace.add(
@@ -269,7 +276,7 @@ class MacMaestro:
                             )
 
                         if not dry_run:
-                            self.backend.type_text(action, matched)
+                            outcome = self.backend.type_text(action, matched)
                             trace.add(
                                 phase="execute",
                                 action_index=idx,
@@ -288,7 +295,7 @@ class MacMaestro:
 
                     case PressAction():
                         if not dry_run:
-                            self.backend.press(action)
+                            outcome = self.backend.press(action)
                             trace.add(
                                 phase="execute",
                                 action_index=idx,
@@ -311,11 +318,19 @@ class MacMaestro:
                                 },
                             )
 
+                if not dry_run:
+                    outcome = outcome or ActionOutcome()
+                    trace.record_outcome(outcome)
                 trace.add(
                     phase="result",
                     action_index=idx,
                     action_kind=action_kind,
-                    message="Action completed",
+                    message="Dry run completed" if dry_run else "Action executed",
+                    payload={
+                        "verification_status": outcome.verification_status
+                        if outcome
+                        else "not_applicable"
+                    },
                 )
 
             return trace.success()
@@ -326,8 +341,14 @@ class MacMaestro:
                 action_index=idx,
                 action_kind=action_kind,
                 message=str(exc),
+                payload={"error_code": exc.code, "may_have_modified": exc.may_have_modified},
             )
-            return trace.failure(error=str(exc))
+            return trace.failure(
+                error=str(exc),
+                error_code=exc.code,
+                verification_status=exc.verification_status,
+                may_have_modified=exc.may_have_modified,
+            )
 
     # -------------------------------------------------------------------------
     # Internal: semantic match with threshold enforcement
@@ -341,8 +362,12 @@ class MacMaestro:
         trace: TraceCollector,
     ) -> ElementMatch:
         """Find best match; enforce min_confidence; apply on_below_threshold policy."""
-        matched = find_best_match(root=trace.last_snapshot, selector=selector)
-        all_candidates = _safe_find_all(trace.last_snapshot, selector)
+        root = trace.last_snapshot
+        assert root is not None
+        if getattr(self.backend, "requires_exact_selectors", False):
+            return find_exact_match(root, selector)
+        all_candidates = find_all_matches(root, selector)
+        matched = best_candidate(all_candidates, selector)
 
         if self.min_confidence > 0.0 and matched.confidence < self.min_confidence:
             trace.add(
@@ -361,48 +386,22 @@ class MacMaestro:
                 },
             )
 
-            if self.on_below_threshold == "abort":
-                raise ConfidenceBelowThresholdError(
-                    score=matched.confidence,
-                    threshold=self.min_confidence,
-                    candidates=all_candidates,
-                )
-
             if self.on_below_threshold == "emit_candidates":
                 # Callers can inspect trace.candidates for the full set.
                 trace.record_candidates(all_candidates)
                 # Return best available without aborting — caller opts in to this risk.
                 return matched
 
-            # fallback_exact: attempt exact-only resolution (title/role exact match).
-            exact = _try_exact_match(all_candidates)
-            if exact is not None:
-                return exact
-            raise ConfidenceBelowThresholdError(
+            failure = ConfidenceBelowThresholdError(
                 score=matched.confidence,
                 threshold=self.min_confidence,
                 candidates=all_candidates,
             )
+            if self.on_below_threshold == "fallback_exact":
+                try:
+                    return find_exact_match(root, selector)
+                except ElementNotFoundError as exc:
+                    raise failure from exc
+            raise failure
 
         return matched
-
-
-def _safe_find_all(root: object, selector: ElementSelector) -> list[ElementMatch]:
-    """Non-raising wrapper around find_all_matches for optional enrichment."""
-    try:
-        return list(find_all_matches(root, selector))  # type: ignore[arg-type]
-    except Exception:
-        return []
-
-
-def _try_exact_match(candidates: list[ElementMatch]) -> ElementMatch | None:
-    """Return a candidate where title and role are exact, or None."""
-    for candidate in candidates:
-        node = candidate.node
-        reasons = candidate.reasons
-        if any("exact" in r.lower() for r in reasons):
-            return candidate
-        if node.title and node.role and "exact title" in " ".join(reasons).lower():
-            # Heuristic: exact title + role in reasons indicates high-fidelity match.
-            return candidate
-    return None

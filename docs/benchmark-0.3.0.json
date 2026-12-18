@@ -1,0 +1,264 @@
+{
+  "version": "0.3.0",
+  "source_sha256": "bd498e16c210c8f3a0aed08c224c70bcb5003c1df96eed8269effd0b011ff2c3",
+  "verified_clicks": 42,
+  "cleanup": "passed",
+  "focus": "unchanged_at_checks",
+  "first_ms": {
+    "ax_snapshot": 836.837,
+    "capture": 515.98,
+    "ocr": 4564.709,
+    "visual_snapshot_total": 32264.652,
+    "visual_click_total": 672.715,
+    "visual_observation": 19.54,
+    "semantic_click_total": 254.35,
+    "semantic_observation": 24.82
+  },
+  "warm_ms": {
+    "ax_snapshot": {
+      "p50": 25.201,
+      "p95": 40.826
+    },
+    "capture": {
+      "p50": 200.985,
+      "p95": 434.897
+    },
+    "ocr": {
+      "p50": 241.593,
+      "p95": 646.491
+    },
+    "visual_snapshot_total": {
+      "p50": 650.62,
+      "p95": 1551.631
+    },
+    "visual_click_total": {
+      "p50": 553.766,
+      "p95": 749.746
+    },
+    "visual_observation": {
+      "p50": 21.04,
+      "p95": 50.23
+    },
+    "semantic_click_total": {
+      "p50": 261.937,
+      "p95": 323.429
+    },
+    "semantic_observation": {
+      "p50": 23.21,
+      "p95": 56.45
+    }
+  },
+  "warm_samples": 20,
+  "samples_ms": [
+    {
+      "ax_snapshot": 836.837,
+      "capture": 515.98,
+      "ocr": 4564.709,
+      "visual_snapshot_total": 32264.652,
+      "visual_click_total": 672.715,
+      "visual_observation": 19.54,
+      "semantic_click_total": 254.35,
+      "semantic_observation": 24.82
+    },
+    {
+      "ax_snapshot": 29.835,
+      "capture": 200.881,
+      "ocr": 283.316,
+      "visual_snapshot_total": 650.62,
+      "visual_click_total": 539.882,
+      "visual_observation": 16.14,
+      "semantic_click_total": 221.95,
+      "semantic_observation": 17.91
+    },
+    {
+      "ax_snapshot": 22.152,
+      "capture": 277.8,
+      "ocr": 565.999,
+      "visual_snapshot_total": 1071.284,
+      "visual_click_total": 481.256,
+      "visual_observation": 19.37,
+      "semantic_click_total": 241.767,
+      "semantic_observation": 28.26
+    },
+    {
+      "ax_snapshot": 22.263,
+      "capture": 219.401,
+      "ocr": 299.103,
+      "visual_snapshot_total": 625.588,
+      "visual_click_total": 552.106,
+      "visual_observation": 35.58,
+      "semantic_click_total": 274.535,
+      "semantic_observation": 24.39
+    },
+    {
+      "ax_snapshot": 28.935,
+      "capture": 230.736,
+      "ocr": 241.593,
+      "visual_snapshot_total": 628.388,
+      "visual_click_total": 631.172,
+      "visual_observation": 20.14,
+      "semantic_click_total": 271.575,
+      "semantic_observation": 40.95
+    },
+    {
+      "ax_snapshot": 42.982,
+      "capture": 284.432,
+      "ocr": 412.269,
+      "visual_snapshot_total": 837.531,
+      "visual_click_total": 535.051,
+      "visual_observation": 38.86,
+      "semantic_click_total": 323.429,
+      "semantic_observation": 33.59
+    },
+    {
+      "ax_snapshot": 25.854,
+      "capture": 200.985,
+      "ocr": 194.676,
+      "visual_snapshot_total": 502.481,
+      "visual_click_total": 556.009,
+      "visual_observation": 24.37,
+      "semantic_click_total": 272.629,
+      "semantic_observation": 19.79
+    },
+    {
+      "ax_snapshot": 26.931,
+      "capture": 434.897,
+      "ocr": 696.456,
+      "visual_snapshot_total": 1749.976,
+      "visual_click_total": 612.424,
+      "visual_observation": 20.81,
+      "semantic_click_total": 251.199,
+      "semantic_observation": 20.75
+    },
+    {
+      "ax_snapshot": 23.432,
+      "capture": 186.288,
+      "ocr": 468.5,
+      "visual_snapshot_total": 989.032,
+      "visual_click_total": 646.557,
+      "visual_observation": 20.11,
+      "semantic_click_total": 281.73,
+      "semantic_observation": 65.37
+    },
+    {
+      "ax_snapshot": 40.826,
+      "capture": 782.607,
+      "ocr": 646.491,
+      "visual_snapshot_total": 1551.631,
+      "visual_click_total": 846.426,
+      "visual_observation": 21.04,
+      "semantic_click_total": 245.106,
+      "semantic_observation": 18.65
+    },
+    {
+      "ax_snapshot": 27.888,
+      "capture": 326.271,
+      "ocr": 224.486,
+      "visual_snapshot_total": 690.388,
+      "visual_click_total": 749.746,
+      "visual_observation": 26.26,
+      "semantic_click_total": 274.16,
+      "semantic_observation": 18.84
+    },
+    {
+      "ax_snapshot": 23.603,
+      "capture": 211.995,
+      "ocr": 303.05,
+      "visual_snapshot_total": 619.761,
+      "visual_click_total": 737.711,
+      "visual_observation": 50.23,
+      "semantic_click_total": 287.515,
+      "semantic_observation": 56.45
+    },
+    {
+      "ax_snapshot": 23.015,
+      "capture": 249.75,
+      "ocr": 319.029,
+      "visual_snapshot_total": 977.604,
+      "visual_click_total": 489.666,
+      "visual_observation": 30.55,
+      "semantic_click_total": 224.128,
+      "semantic_observation": 18.7
+    },
+    {
+      "ax_snapshot": 34.569,
+      "capture": 146.535,
+      "ocr": 219.296,
+      "visual_snapshot_total": 813.182,
+      "visual_click_total": 569.165,
+      "visual_observation": 19.9,
+      "semantic_click_total": 233.706,
+      "semantic_observation": 23.21
+    },
+    {
+      "ax_snapshot": 22.402,
+      "capture": 181.488,
+      "ocr": 279.978,
+      "visual_snapshot_total": 969.594,
+      "visual_click_total": 601.207,
+      "visual_observation": 18.03,
+      "semantic_click_total": 303.27,
+      "semantic_observation": 20.18
+    },
+    {
+      "ax_snapshot": 24.415,
+      "capture": 153.45,
+      "ocr": 231.964,
+      "visual_snapshot_total": 486.015,
+      "visual_click_total": 544.852,
+      "visual_observation": 17.43,
+      "semantic_click_total": 255.044,
+      "semantic_observation": 38.08
+    },
+    {
+      "ax_snapshot": 21.165,
+      "capture": 157.963,
+      "ocr": 235.681,
+      "visual_snapshot_total": 498.749,
+      "visual_click_total": 568.157,
+      "visual_observation": 40.53,
+      "semantic_click_total": 324.801,
+      "semantic_observation": 33.43
+    },
+    {
+      "ax_snapshot": 26.793,
+      "capture": 196.445,
+      "ocr": 202.972,
+      "visual_snapshot_total": 520.316,
+      "visual_click_total": 489.541,
+      "visual_observation": 18.59,
+      "semantic_click_total": 261.937,
+      "semantic_observation": 20.73
+    },
+    {
+      "ax_snapshot": 21.824,
+      "capture": 148.777,
+      "ocr": 178.673,
+      "visual_snapshot_total": 727.043,
+      "visual_click_total": 544.244,
+      "visual_observation": 24.56,
+      "semantic_click_total": 271.973,
+      "semantic_observation": 39.22
+    },
+    {
+      "ax_snapshot": 25.201,
+      "capture": 209.348,
+      "ocr": 234.301,
+      "visual_snapshot_total": 634.355,
+      "visual_click_total": 523.603,
+      "visual_observation": 55.01,
+      "semantic_click_total": 233.821,
+      "semantic_observation": 26.94
+    },
+    {
+      "ax_snapshot": 27.346,
+      "capture": 196.43,
+      "ocr": 175.573,
+      "visual_snapshot_total": 484.17,
+      "visual_click_total": 553.766,
+      "visual_observation": 36.21,
+      "semantic_click_total": 234.407,
+      "semantic_observation": 17.4
+    }
+  ]
+}

@@ -1,10 +1,20 @@
 from __future__ import annotations
 
+import json
+import math
 from collections.abc import Sequence
 from enum import StrEnum
-from typing import Literal
+from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field
+
+VerificationStatus = Literal["verified", "unverified", "failed", "not_applicable"]
+TracePhase = Literal["snapshot", "match", "safety", "execute", "result", "error"]
+
+
+class ActionOutcome(BaseModel):
+    verification_status: VerificationStatus = "unverified"
+    may_have_modified: bool = True
 
 
 class KeyModifier(StrEnum):
@@ -26,6 +36,9 @@ class AXNodeSnapshot(BaseModel):
     enabled: bool = True
     visible: bool = True
     focused: bool = False
+    actions: list[str] = Field(default_factory=list)
+    value_settable: bool = False
+    truncated: bool = False
     children: list[AXNodeSnapshot] = Field(default_factory=list)
 
 
@@ -107,18 +120,11 @@ UIAction = (
 class TraceEvent(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    phase: Literal[
-        "snapshot",
-        "match",
-        "safety",
-        "execute",
-        "result",
-        "error",
-    ]
+    phase: TracePhase
     action_index: int
     action_kind: str
     message: str
-    payload: dict = Field(default_factory=dict)
+    payload: dict[str, object] = Field(default_factory=dict)
 
 
 class RunTrace(BaseModel):
@@ -127,6 +133,9 @@ class RunTrace(BaseModel):
     ok: bool
     dry_run: bool = False
     error: str | None = None
+    error_code: str | None = None
+    verification_status: VerificationStatus = "not_applicable"
+    may_have_modified: bool = False
     events: list[TraceEvent] = Field(default_factory=list)
     candidates: list[ElementMatch] = Field(default_factory=list)
 
@@ -134,26 +143,77 @@ class RunTrace(BaseModel):
         return self.model_dump_json(indent=2)
 
     def to_ndjson(self) -> str:
-        """Emit one JSON line per event for streaming / log ingestion."""
-        import json
-
-        lines: list[str] = []
-        # Header line with trace metadata
-        lines.append(
-            json.dumps(
-                {
-                    "type": "trace_start",
-                    "ok": self.ok,
-                    "dry_run": self.dry_run,
-                    "error": self.error,
-                }
-            )
-        )
+        """Store run metadata and candidates once, followed by one line per event."""
+        header = self.model_dump(mode="json", exclude={"events"})
+        header.update(type="trace_start", event_count=len(self.events))
+        lines = [json.dumps(header, allow_nan=False)]
         for event in self.events:
-            lines.append(json.dumps(event.model_dump(mode="json")))
+            lines.append(json.dumps(event.model_dump(mode="json"), allow_nan=False))
         lines.append(json.dumps({"type": "trace_end", "ok": self.ok}))
         return "\n".join(lines)
 
+    @classmethod
+    def from_ndjson(cls, text: str) -> Self:
+        """Read one complete run. Older writers omitted the count and candidates."""
+        lines = text.strip().split("\n")
+        if len(lines) < 2:
+            raise ValueError("Incomplete trace")
+        header = decode_trace_record(lines[0])
+        footer = decode_trace_record(lines[-1])
+        if header.pop("type", None) != "trace_start" or "events" in header:
+            raise ValueError("Invalid trace header")
+        if (
+            set(footer) != {"type", "ok"}
+            or footer["type"] != "trace_end"
+            or footer["ok"] is not header.get("ok")
+        ):
+            raise ValueError("Trace footer does not match header")
+        count = header.pop("event_count", len(lines) - 2)
+        if type(count) is not int or count != len(lines) - 2:
+            raise ValueError("Trace event count does not match header")
+        events = [decode_trace_record(line) for line in lines[1:-1]]
+        if "candidates" not in header:
+            # Legacy emit_candidates runs also stored each ranked set in a match event.
+            recovered: list[object] = []
+            for event in events:
+                payload = event.get("payload")
+                if (
+                    event.get("phase") == "match"
+                    and isinstance(payload, dict)
+                    and payload.get("policy") == "emit_candidates"
+                ):
+                    if not isinstance(payload.get("candidates"), list):
+                        raise ValueError("Missing ranked candidates")
+                    recovered.extend(payload["candidates"])
+            header["candidates"] = recovered
+        header["events"] = events
+        return cls.model_validate(header, strict=True)
+
+
+def decode_trace_record(text: str) -> dict[str, object]:
+    """Prevent ambiguous JSON from masking a recorded outcome."""
+
+    def unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError("Duplicate trace field")
+        return fields
+
+    def finite_number(token: str) -> float:
+        value = float(token)
+        if not math.isfinite(value):
+            raise ValueError("Non-finite trace number")
+        return value
+
+    record = json.loads(
+        text,
+        object_pairs_hook=unique_fields,
+        parse_float=finite_number,
+        parse_constant=finite_number,
+    )
+    if not isinstance(record, dict):
+        raise ValueError("Expected a trace object")
+    return record
 
 
 def walk_nodes(root: AXNodeSnapshot) -> Sequence[AXNodeSnapshot]:

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mac-maestro"
-version = "0.2.1"
+version = "0.3.0"
 description = "Semantic-first macOS GUI automation with safety gates and structured traces."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -30,12 +30,15 @@ classifiers = [
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
   "Topic :: Software Development :: Testing",
   "Topic :: System :: Systems Administration",
 ]
 dependencies = [
   "pydantic>=2.8.0,<3.0.0",
-  "mcp>=1.0.0",
+  "mcp>=1.28,<2",
+  "anyio>=4.5,<5",
+  "jsonschema>=4.20,<5",
 ]
 
 [project.urls]
@@ -45,7 +48,7 @@ Issues = "https://github.com/borjamoskv/mac-maestro/issues"
 
 [project.optional-dependencies]
 mcp = [
-  "mcp[cli]>=1.0.0",
+  "mcp[cli]>=1.28,<2",
 ]
 macos = [
   "pyobjc-core>=10.3; platform_system == 'Darwin'",
@@ -58,10 +61,12 @@ dev = [
   "pytest-cov>=5.0.0",
   "ruff>=0.6.0",
   "mypy>=1.11.0",
+  "types-jsonschema>=4.20,<5",
 ]
 
 [project.scripts]
 mac-maestro-mcp = "mac_maestro.mcp_server:main"
+mac-maestro-diff = "mac_maestro.trace_diff:main"
 
 [tool.ruff]
 line-length = 100
@@ -80,6 +85,14 @@ strict = true
 warn_unused_ignores = true
 disallow_untyped_defs = true
 no_implicit_optional = true
+
+# These PyObjC modules expose their native symbols at runtime without type stubs.
+[[tool.mypy.overrides]]
+module = ["AppKit", "ApplicationServices", "CoreFoundation", "Quartz", "objc"]
+ignore_missing_imports = true
+
+[tool.hatch.build]
+exclude = ["*.bak", "*.pyc", "__pycache__", ".DS_Store"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/mac_maestro"]

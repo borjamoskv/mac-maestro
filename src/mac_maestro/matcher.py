@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .errors import ElementAmbiguousError, ElementNotFoundError
+from .errors import ActionExecutionError, ElementAmbiguousError, ElementNotFoundError
 from .models import AXNodeSnapshot, ElementMatch, ElementSelector, walk_nodes
 
 
@@ -18,6 +18,10 @@ class MatchWeights:
 
 def _norm(value: str | None) -> str:
     return (value or "").strip().casefold()
+
+
+def exact_text(expected: str | None, actual: str | None) -> bool:
+    return _norm(expected) == _norm(actual)
 
 
 def _score_text(
@@ -103,13 +107,14 @@ def score_node(
 
 
 def find_best_match(root: AXNodeSnapshot, selector: ElementSelector) -> ElementMatch:
-    candidates = [
-        match for node in walk_nodes(root) if (match := score_node(node, selector)) is not None
-    ]
+    return best_candidate(find_all_matches(root, selector), selector)
+
+
+def best_candidate(candidates: list[ElementMatch], selector: ElementSelector) -> ElementMatch:
+    """Choose from the ranked list already used for confidence reporting."""
     if not candidates:
         raise ElementNotFoundError(f"No element matched selector: {selector.model_dump()}")
 
-    candidates.sort(key=lambda m: m.confidence, reverse=True)
     best = candidates[0]
 
     if len(candidates) > 1:
@@ -140,3 +145,42 @@ def find_all_matches(
     candidates.sort(key=lambda m: m.confidence, reverse=True)
     return candidates
 
+
+def find_exact_match(
+    root: AXNodeSnapshot, selector: ElementSelector, *, observation: bool = False
+) -> ElementMatch:
+    """Require every supplied selector field and reject incomplete search coverage."""
+    nodes = walk_nodes(root)
+    if any(node.truncated for node in nodes):
+        raise ActionExecutionError(
+            "Snapshot is truncated; uniqueness cannot be established.", code="snapshot_incomplete"
+        )
+    fields = ("role", "subrole", "title", "description", "value")
+    candidates = []
+    for node in nodes:
+        if not node.visible or selector.visible is False:
+            continue
+        # A wait can inspect a disabled label. An action always requires AXEnabled.
+        if not observation and not node.enabled:
+            continue
+        if selector.enabled is not None and selector.enabled != node.enabled:
+            continue
+        if any(
+            getattr(selector, field) is not None
+            and not exact_text(getattr(selector, field), getattr(node, field))
+            for field in fields
+        ):
+            continue
+        if selector.contains_text and _norm(selector.contains_text) not in _norm(
+            " | ".join((node.title or "", node.description or "", node.value or ""))
+        ):
+            continue
+        candidates.append(node)
+    if not candidates:
+        raise ElementNotFoundError("No element satisfies every selector field.")
+    if len(candidates) != 1:
+        raise ElementAmbiguousError("More than one element satisfies the selector.")
+    node = candidates[0]
+    return ElementMatch(
+        element_id=node.element_id, confidence=1.0, node=node, reasons=["all_fields:exact"]
+    )
