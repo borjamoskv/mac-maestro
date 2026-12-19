@@ -48,6 +48,18 @@ def check_archives(folder: Path) -> None:
             assert files("mac_maestro").joinpath(rel).read_bytes() == expected, rel
 
 
+def check_local_command() -> None:
+    command = Path(sys.executable).with_name("mac-maestro-local")
+    with TemporaryDirectory() as directory:
+        for option, marker in (("--doctor", "Red bloqueada"), ("--demo", "verificados  2")):
+            run = subprocess.run(
+                [command, option], capture_output=True, timeout=30, cwd=directory
+            )
+            assert run.returncode == 0 and marker.encode() in run.stdout, run.stderr
+        assert not list(Path(directory).iterdir())
+    print("PASS mac-maestro-local, offline preflight and two verified simulated steps")
+
+
 def check_trace_diff() -> None:
     with TemporaryDirectory() as directory:
         before, after = Path(directory) / "before.json", Path(directory) / "after.ndjson"
@@ -99,4 +111,5 @@ async def check_stdio() -> None:
 if __name__ == "__main__":
     check_archives(Path(sys.argv[1]))
     check_trace_diff()
+    check_local_command()
     asyncio.run(check_stdio())

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mac-maestro"
-version = "0.3.0"
+version = "0.4.0a1"
 description = "Semantic-first macOS GUI automation with safety gates and structured traces."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -47,6 +47,11 @@ Repository = "https://github.com/borjamoskv/mac-maestro"
 Issues = "https://github.com/borjamoskv/mac-maestro/issues"
 
 [project.optional-dependencies]
+voice = ["pywhispercpp==1.5.1", "numpy>=1.26,<3", "sounddevice==0.5.6"]
+mlx = [
+  "mlx-lm==0.31.3; sys_platform == 'darwin' and platform_machine == 'arm64'",
+  "tokenizers>=0.22,<1; sys_platform == 'darwin' and platform_machine == 'arm64'",
+]
 mcp = [
   "mcp[cli]>=1.28,<2",
 ]
@@ -67,6 +72,7 @@ dev = [
 [project.scripts]
 mac-maestro-mcp = "mac_maestro.mcp_server:main"
 mac-maestro-diff = "mac_maestro.trace_diff:main"
+mac-maestro-local = "mac_maestro.local_commands:main"
 
 [tool.ruff]
 line-length = 100
