@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0a1 · Unreleased
+
+- Add a dedicated offline process with a native macOS review panel, a bounded command catalog, an in-memory demo and a private native fixture.
+- Transcribe a short local WAV or microphone recording through whisper.cpp. Select a saved alias with optional in-process Qwen3 on MLX.
+- Require an exact local policy and per-step confirmation for custom workflows. Check an optional Apple Vision precondition, then verify the AXValue change without resending the press.
+- Add an optional local CORTEX-PERSIST adapter for minimal approval and outcome receipts, history and verification.
+- Refuse to start the local command if its native network restriction cannot be installed and checked. Keep the existing 14 MCP tools separate.
+
 ## 0.3.0
 
 - Run the MCP server through the installed console script. Report the package version, source identity, macOS permission state and recovery guidance.

@@ -311,3 +311,27 @@ def test_a_partial_search_cannot_prove_uniqueness_even_after_finding_the_label(o
     asyncio.run(check.finish(result))
     assert result["error_code"] == "verification_unavailable"
     assert result["may_have_modified"] and len(harness.calls) == 1
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_visual_guard_is_rechecked_before_press_without_retrying(observed, valid):
+    from mac_maestro.local_vision import VisionError
+
+    harness, check = observed
+    checks = []
+
+    def authorize():
+        assert not harness.calls
+        checks.append(True)
+        if not valid:
+            raise VisionError("Stale frame.", code="vision_stale")
+
+    check.before_press = authorize
+    payload = dispatch(harness)
+    asyncio.run(check.finish(payload))
+    assert checks == [True]
+    assert payload["ok"] is valid
+    assert len(harness.calls) == int(valid)
+    assert payload["may_have_modified"] is valid
+    if not valid:
+        assert payload["error_code"] == "vision_stale"

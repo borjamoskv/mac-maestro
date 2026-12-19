@@ -6,6 +6,22 @@ A click can include a condition such as **“the counter must go from 0 to 1.”
 
 [Installation](#installation) · [Codex](#connect-codex) · [Verified clicks](#verify-a-click) · [Examples](EXAMPLES.md) · [Test results](docs/BENCHMARK.md) · [Changelog](CHANGELOG.md)
 
+## Offline desktop assistant · 0.4.0a1
+
+The separate **mac-maestro-local** command runs a native review panel. It applies a process network restriction before opening devices or loading optional models. Use it without a model, or select a reviewed workflow using a single Whisper recording and local Qwen3 inference via MLX. Apple Vision can require a visible line before each Accessibility press. Optional CORTEX-PERSIST receipts record step outcomes.
+
+From this checkout, install the package using the steps below and run the following commands.
+
+```sh
+.venv/bin/mac-maestro-local --doctor
+.venv/bin/mac-maestro-local --demo
+.venv/bin/mac-maestro-local --fixture --panel --with-vision
+```
+
+The last command previews a private test plan. Live actions require explicit confirmation per step. Custom workflows also require a matching local policy. Models and the CORTEX backend are installed separately. The network policy covers the local command. Apps it controls and MCP clients have independent network access.
+
+[Full local setup in Spanish](docs/LOCAL.md) · [Whisper](docs/LOCAL_VOICE.md) · [MLX](docs/LOCAL_MLX.md) · [Vision](docs/LOCAL_VISION.md) · [CORTEX](docs/LOCAL_MEMORY.md) · [Policies](docs/LOCAL_POLICY.md)
+
 ## Installation
 
 Use Python 3.11 or later. A live target requires a Mac, a running instance of the app and Accessibility access for the host. Window capture additionally needs macOS 14+, Swift command line tools and Screen Recording access.

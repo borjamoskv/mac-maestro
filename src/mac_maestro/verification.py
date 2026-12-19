@@ -41,6 +41,7 @@ class ClickVerification:
         if self.initial == self.expected:
             raise MacMaestroError("Expected a change in AXValue.", code="invalid_arguments")
         self.timeout = int(spec.get("timeout_ms", 2000)) / 1000
+        self.before_press: Callable[[], None] | None = None
         self._reader: Callable[[], str] | None = None
         self._start = time.monotonic()
         self._deadline = math.inf

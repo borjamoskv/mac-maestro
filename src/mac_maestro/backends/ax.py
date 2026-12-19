@@ -80,6 +80,7 @@ class AXBackend:
     """Validated AX actions and explicitly requested input in the focused window."""
 
     requires_exact_selectors = True
+    checks_vision = True
 
     def __init__(
         self,
@@ -148,6 +149,14 @@ class AXBackend:
             self._bind_verification(self._bundle_id, self._pid, window, focus)
             self._validated_element(match)
             self._require_press_target(element, window)
+            assert self._verification is not None
+            if self._verification.before_press is not None:
+                root = self._best_root_element(AXUIElementCreateApplication(self._pid))
+                if window is None or not self._query(CFEqual, window, root):
+                    raise ActionExecutionError(
+                        "The verified window changed.", code="visual_window_mismatch"
+                    )
+                self._verification.before_press()
             return lambda: AXUIElementPerformAction(element, "AXPress")
 
         return self._mutate(prepare=prepare)
