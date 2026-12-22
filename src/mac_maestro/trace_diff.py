@@ -10,8 +10,8 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from .models import AXNodeSnapshot, ElementMatch, VerificationStatus, decode_trace_record
-from .moskvbot import _stable_hash
 from .replay import RecordedTrace, TraceDiffEngine
+from .trace import stable_hash
 
 # A backend may put arbitrary text in error_code. Only report known action failures.
 _REPORTED_ERRORS = {
@@ -92,7 +92,7 @@ def _read_result(record: dict[str, object]) -> RecordedTrace:
         record = result
     elif record.get("schema") == "mac-maestro.moskvbot.trace.v1":
         payload = record.get("payload")
-        if not isinstance(payload, dict) or record.get("payload_hash") != _stable_hash(payload):
+        if not isinstance(payload, dict) or record.get("payload_hash") != stable_hash(payload):
             raise ValueError("Invalid trace envelope")
         trace = payload.get("trace")
         if (

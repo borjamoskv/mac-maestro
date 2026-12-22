@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import hashlib
-import json
 import time
 import uuid
 from collections.abc import Callable, Iterable
@@ -10,6 +8,7 @@ from typing import Any, Protocol
 
 from .models import ClickAction, PressAction, RunTrace, TypeAction, UIAction
 from .runtime import MacMaestro
+from .trace import stable_hash
 
 
 class TraceSink(Protocol):
@@ -147,7 +146,7 @@ class MoskvBot:
                 "strict_mode": self.state.strict_mode,
             },
         }
-        payload_hash = _stable_hash(payload)
+        payload_hash = stable_hash(payload)
         return {
             "schema": "mac-maestro.moskvbot.trace.v1",
             "trace_id": str(uuid.uuid4()),
@@ -188,8 +187,3 @@ def _default_routes() -> dict[str, list[UIAction]]:
         "confirm": [ClickAction(role="AXButton", title="OK")],
         "type": [TypeAction(text="")],
     }
-
-
-def _stable_hash(payload: dict[str, Any]) -> str:
-    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()

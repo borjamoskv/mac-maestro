@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Remove the unused `adaptive`, `llm_planner` and `invariants` modules. Nothing imported them and they had no tests.
+- Move the canonical trace hash to `mac_maestro.trace.stable_hash`. `mac-maestro-diff` no longer imports MoskvBot internals.
+- Exercise the real MCP stdio server without PyObjC: tool catalog, schema rejection before UI access and runtime status.
+- Run lint, strict mypy, portable tests, wheel build and examples on a Linux CI job alongside the macOS matrix.
+
 ## 0.3.0
 
 - Run the MCP server through the installed console script. Report the package version, source identity, macOS permission state and recovery guidance.
