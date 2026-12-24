@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import hashlib
+import json
+from typing import Any
+
 from .models import (
     ActionOutcome,
     AXNodeSnapshot,
@@ -82,3 +86,9 @@ class TraceCollector:
             verification_status=verification_status,
             may_have_modified=modified,
         )
+
+
+def stable_hash(payload: dict[str, Any]) -> str:
+    """SHA-256 of canonical JSON, shared by trace writers and the offline diff tool."""
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()

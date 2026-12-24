@@ -13,3 +13,5 @@ dist/
 env/
 venv/
 *.bak
+.coverage
+.venv/
